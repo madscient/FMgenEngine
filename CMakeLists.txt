@@ -17,11 +17,12 @@ include(cmake/CheckApiHeader.cmake)
 #  fmgen ソースのパス (サブモジュール https://github.com/madscient/fmgen-fix)
 #  原作の配布元: http://retropc.net/cisc/m88/
 # -------------------------------------------------------
-set(FMGEN_DIR "${CMAKE_SOURCE_DIR}/extern/fmgen" CACHE PATH "fmgen source dir")
+set(FMGEN_DIR "${CMAKE_SOURCE_DIR}/extern/fmgen" CACHE PATH "fmgen-fix repository dir")
+set(FMGEN_SRC_DIR "${FMGEN_DIR}/src")
 
-if (NOT EXISTS "${FMGEN_DIR}/opna.cpp")
+if (NOT EXISTS "${FMGEN_SRC_DIR}/opna.cpp")
     message(FATAL_ERROR
-        "fmgen ソースが見つかりません: ${FMGEN_DIR}\n"
+        "fmgen ソースが見つかりません: ${FMGEN_SRC_DIR}\n"
         "  サブモジュールを取得してください: git submodule update --init")
 endif()
 
@@ -31,14 +32,14 @@ endif()
 add_library(FmEngineApi SHARED
     src/FmGenEngine.cpp
     # fmgen ソース一式 (改変箇所には [FmGenEngine] の印)
-    ${FMGEN_DIR}/fmgen.cpp
-    ${FMGEN_DIR}/opna.cpp
-    ${FMGEN_DIR}/opm.cpp
-    ${FMGEN_DIR}/psg.cpp
-    ${FMGEN_DIR}/fmtimer.cpp
-    ${FMGEN_DIR}/file.cpp
+    ${FMGEN_SRC_DIR}/fmgen.cpp
+    ${FMGEN_SRC_DIR}/opna.cpp
+    ${FMGEN_SRC_DIR}/opm.cpp
+    ${FMGEN_SRC_DIR}/psg.cpp
+    ${FMGEN_SRC_DIR}/fmtimer.cpp
+    ${FMGEN_SRC_DIR}/file.cpp
     # fmgen への追加実装 (OPN2 / OPNBB)
-    ${FMGEN_DIR}/opna_ext.cpp
+    ${FMGEN_SRC_DIR}/opna_ext.cpp
 )
 
 # CMake 内部ターゲット名は FmEngineApi のままだが、
@@ -49,8 +50,7 @@ set_target_properties(FmEngineApi PROPERTIES OUTPUT_NAME "${FMGEN_OUTPUT_NAME}")
 
 target_include_directories(FmEngineApi PRIVATE
     src/
-    ${FMGEN_DIR}
-    ${CMAKE_SOURCE_DIR}/extern
+    ${FMGEN_SRC_DIR}
 )
 
 # fmgen.h は types.h (uint/uint8/int32 等の typedef) を自身では
@@ -58,9 +58,9 @@ target_include_directories(FmEngineApi PRIVATE
 # されている) ため、fmgen 関連の全翻訳単位に対して types.h を
 # 強制インクルードする。fmgen 本体のソースに include を足さずに解決できる。
 if (MSVC)
-    set(FMGEN_FORCE_INCLUDE /FI"${FMGEN_DIR}/types.h")
+    set(FMGEN_FORCE_INCLUDE /FI"${FMGEN_SRC_DIR}/types.h")
 else()
-    set(FMGEN_FORCE_INCLUDE -include "${FMGEN_DIR}/types.h")
+    set(FMGEN_FORCE_INCLUDE -include "${FMGEN_SRC_DIR}/types.h")
 endif()
 target_compile_options(FmEngineApi PRIVATE ${FMGEN_FORCE_INCLUDE})
 

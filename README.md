@@ -71,7 +71,8 @@ fmgen 0.08 は cisc 氏が制作した FM 音源エミュレータライブラ�
 
 FmGenEngine は、これに修正と追加実装 (OPN2 / OPNBB など) を加えた
 [fmgen-fix](https://github.com/madscient/fmgen-fix) を、`extern/fmgen/` のサブモジュールとして使う。
-fmgen 0.08 からの変更の一覧は、そのリポジトリの README にある。
+fmgen 0.08 からの変更の一覧は、そのリポジトリの
+[`doc/CHANGES.md`](https://github.com/madscient/fmgen-fix/blob/main/doc/CHANGES.md) にある。
 
 ## ライセンス
 

@@ -57,7 +57,7 @@ Windows (vcvars64.bat を通した cmd、リポジトリ直下で):
 
 ```cmd
 mkdir build\test
-cl /std:c++17 /EHsc /O2 /utf-8 /DFMENGINE_EXPORTS /FI types.h /I src /I extern\fmgen /I extern _test\api_test.cpp src\FmGenEngine.cpp extern\fmgen\*.cpp /Fo:build\test\ /Fe:build\test\api_test.exe
+cl /std:c++17 /EHsc /O2 /utf-8 /DFMENGINE_EXPORTS /FI types.h /I src /I extern\fmgen\src _test\api_test.cpp src\FmGenEngine.cpp extern\fmgen\src\*.cpp /Fo:build\test\ /Fe:build\test\api_test.exe
 build\test\api_test.exe
 ```
 
@@ -76,6 +76,36 @@ fmgen に未初期化のまま使われるメンバがあり (下の「気づい
 ため。fmgen を直した場合もこの差し替えは残してよい。
 
 ## 経緯
+
+### 2027-01-01 fmgen-fix を src/ と doc/ に分ける
+
+fmgen-fix のソースコードを `src/`、文書を `doc/` に移し、変更点の一覧を README から
+`doc/CHANGES.md` に分けた。このリポジトリは、その構成に合わせて `extern/fmgen/src` を
+見るようにした。
+
+#### 利用者と決めたこと
+
+- `src/` と `doc/` に分け、変更点の一覧は別の文書にして README から参照する
+
+#### 相談せずに決めたこと
+
+- `readme.txt` は直下に残す。利用条件の原文で、LICENSE に当たるため。
+  見送った案: `doc/` に移す (このリポジトリの `LICENSE` と README がパスで参照している)
+- `FMGEN_DIR` はサブモジュールの直下を指すままにし、`FMGEN_SRC_DIR` を足した。
+  理由: `FMGEN_DIR` はキャッシュ変数で、既存の `build/` が前の値を覚えている。
+  既定値を `extern/fmgen/src` に変えても既存の `build/` には効かず、ソースが
+  見つからずに止まる
+- `src/` の `#include "fmgen/types.h"` などを `#include "types.h"` にし、インクルード
+  パスから `extern/` を外した。`FMGEN_SRC_DIR` だけで決まる。
+  見送った案: `"fmgen/src/types.h"` と書く (サブモジュールの中の構成がソースに入り、
+  `FMGEN_DIR` を変えたときにヘッダと `.cpp` が別の場所から来る)
+
+#### 確認
+
+**確認済み** — `api_test` が構成を変える前と後の両方で全件通る (MSVC 19.51、129 項目)。
+変える前の構成で作った `build/` を残したまま新しい構成に進め、`cmake --build` が通る。
+CMake は VS 18 2026、Release。fmgen-fix の移動は、`opna_ext.*` のコメントの 1 行ずつを
+除いて内容の変わらない改名として記録されている。
 
 ### 2027-01-01 fmgen の部分を別リポジトリに分離する
 

@@ -16,7 +16,7 @@
 //
 // 依存: fmgen 0.08 (cisc) — extern/fmgen 以下 (改変箇所には [FmGenEngine] の印)
 
-#include "fmgen/psg.h"
+#include "psg.h"
 #include "FmGenChip.h"   // fmgen_detail::kScale, FM::Sample 互換のため
 
 #include <cstdint>

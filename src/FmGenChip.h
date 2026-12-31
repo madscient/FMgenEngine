@@ -51,12 +51,12 @@
 // (windows.h 等を include) を経由して間接的に解決していたと見られるが、
 // ここでは types.h を明示的に先に include することで対応する。
 // このために fmgen 本体 (.h/.cpp) には手を入れていない。
-#include "fmgen/types.h"
-#include "fmgen/fmgen.h"
-#include "fmgen/opna.h"
-#include "fmgen/opna_ext.h"   // OPN2 / OPNBB (FmGenEngine 追加実装)
-#include "fmgen/opm.h"
-#include "fmgen/psg.h"
+#include "types.h"
+#include "fmgen.h"
+#include "opna.h"
+#include "opna_ext.h"   // OPN2 / OPNBB (FmGenEngine 追加実装)
+#include "opm.h"
+#include "psg.h"
 
 #include <array>
 #include <atomic>
