@@ -31,7 +31,13 @@ FMEngineTest (https://github.com/madscient/FMEngineTest), MIT License,
 Copyright (c) 2026 MadScient.
 
 It does NOT apply to:
-  - `extern/fmgen/` — fmgen by cisc (1998, 2003), under its own original
+  - `extern/fmgen/` — a git submodule (https://github.com/madscient/fmgen-fix)
+    containing a modified fmgen by cisc (1998, 2003), including the additions
+    made for FmGenEngine. The whole submodule is under fmgen's own original
     license. See `extern/fmgen/readme.txt` for full terms.
+
+FmGenEngine.dll contains fmgen, so fmgen's terms (attribution, distribution
+as free software, prior consent of the author for use in commercial software)
+also apply to the built binary.
 
 See README.md "ライセンス" section for details on each component's license.

@@ -14,17 +14,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(cmake/CheckApiHeader.cmake)
 
 # -------------------------------------------------------
-#  fmgen ソースのパス
-#  配布元: http://retropc.net/cisc/m88/
-#  (本リポジトリでは extern/fmgen 以下に展開済みのものを同梱)
+#  fmgen ソースのパス (サブモジュール https://github.com/madscient/fmgen-fix)
+#  原作の配布元: http://retropc.net/cisc/m88/
 # -------------------------------------------------------
 set(FMGEN_DIR "${CMAKE_SOURCE_DIR}/extern/fmgen" CACHE PATH "fmgen source dir")
 
 if (NOT EXISTS "${FMGEN_DIR}/opna.cpp")
     message(FATAL_ERROR
         "fmgen ソースが見つかりません: ${FMGEN_DIR}\n"
-        "  fmgen008.lzh を展開し、中身一式 (opna.cpp 等) を\n"
-        "  ${FMGEN_DIR} に配置してください。")
+        "  サブモジュールを取得してください: git submodule update --init")
 endif()
 
 # =======================================================
@@ -39,7 +37,7 @@ add_library(FmEngineApi SHARED
     ${FMGEN_DIR}/psg.cpp
     ${FMGEN_DIR}/fmtimer.cpp
     ${FMGEN_DIR}/file.cpp
-    # FmGenEngine 追加実装 (OPN2 / OPNBB)
+    # fmgen への追加実装 (OPN2 / OPNBB)
     ${FMGEN_DIR}/opna_ext.cpp
 )
 

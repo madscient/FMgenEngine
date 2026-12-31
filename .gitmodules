@@ -1,0 +1,3 @@
+[submodule "extern/fmgen"]
+	path = extern/fmgen
+	url = https://github.com/madscient/fmgen-fix

@@ -5,8 +5,9 @@
 に準拠する Windows 向け FM 音源エンジン DLL。
 
 ライセンス: FmGenEngine 独自コード (`src/`) は
-**MIT License** ([`LICENSE`](./LICENSE))。同梱の fmgen 本体
-(`extern/fmgen/`) は別ライセンス。詳細は「ライセンス」節を参照。
+**MIT License** ([`LICENSE`](./LICENSE))。サブモジュールの fmgen
+(`extern/fmgen/`) は別ライセンスで、ビルドした DLL にはその条件も掛かる。
+詳細は「ライセンス」節を参照。
 
 ## 概要
 
@@ -47,7 +48,7 @@ FmGenEngine/
 ├── cmake/
 │   └── CheckApiHeader.cmake  FmEngineApi.h と .def の検査 (configure 時に走る)
 ├── extern/
-│   └── fmgen/              ← fmgen 0.08 (cisc) + FmGenEngine による追加実装
+│   └── fmgen/              fmgen 0.08 (cisc) の改変版 (サブモジュール)
 └── src/
     ├── FmGenChip.h         fmgenチップラッパー (OPN/OPNA/OPNB/OPNBB/OPN2/OPM)
     ├── FmGenExtChip.h      fmgen PSG (SSG) ラッパー
@@ -64,88 +65,43 @@ FmGenEngine/
 
 ## fmgen ソースについて
 
-fmgen 0.08 は cisc 氏が制作した FM 音源エミュレータライブラリで、
-`extern/fmgen/` に同梱している。配布元:
+fmgen 0.08 は cisc 氏が制作した FM 音源エミュレータライブラリ。配布元:
 
 > http://retropc.net/cisc/m88/
 
-### fmgen ソースへの変更点
-
-`[FmGenEngine]` マーカー付きコメントで全変更箇所を明示している。
-
-**1. 文字エンコーディング変換 (全ファイル)**
-配布時点の Shift_JIS から UTF-8 へ変換。内容・字句は無変更。
-詳細は `extern/fmgen/ENCODING_NOTE.md` を参照。
-
-**2. `opna.h` — OPNB クラスのバグ修正 (1行削除)**
-`OPNB` クラスが基底クラス `OPNABase` と同名の `Channel4 ch[6]` を
-重複定義しており、通常使用時に確実にクラッシュするバグを修正。
-重複宣言の 1 行削除で解消。
-
-**3. `opna.h` — OPN2 クラス宣言の修正**
-fmgen 0.08 の `OPN2` はヘッダ宣言のみで実装が皆無だった。
-本プロジェクトでの完全実装にあたり 6ch + DAC チャンネル対応に修正。
-
-**4. `opna_ext.h` / `opna_ext.cpp` — OPN2 / OPNBB の追加実装 (新規)**
-
-- **`FM::OPNBB` (YM2610B)**: `OPNB` の派生クラス。レジスタ `0x29` を
-  正しく更新することで CH3〜5 の有効/無効制御を可能にする。
-- **`FM::OPN2` (YM2612)**: FM 6ch + DAC チャンネル。ポート 0/1 で
-  CH1〜3 / CH4〜6 を分離。DAC は `0x2B` bit7=1 で有効化。
-  fmgen の `SetPrescaler` との整合のため `SetRate` 内で `clock/2` を
-  渡す補正を行っている (YM2612 の内部 FM クロックは `masterClock/144`)。
-  YM2612 のプリスケーラは 1/6 固定なので、`0x2D`〜`0x2F` の書き込みは無視する。
-
-**5. `opna.h` / `opna.cpp` — FM と SSG を別々に出力する `MixSplit` の追加**
-`OPN` / `OPNA` / `OPNB` に、FM 側 (ADPCM・リズムを含む) と SSG を別々の
-バッファに加算する `MixSplit(fm, ssg, nsamples)` を追加した。元の `Mix` の
-本体を `MixSplit` に移し、`Mix` は同じバッファを 2 つ渡して `MixSplit` を
-呼ぶ形にしたので、`Mix` の出力は変わらない。部位ごとのゲイン
-(`FmEngine_SetPartGain`) の実現に使う。
-
-**6. `opna.h` / `opna.cpp` — ADPCM のメモリアクセスの差し替え口と、メモリの読み方**
-`OPNABase` に、メモリの読み書きを差し替える口 (`ADPCMMemory`、`SetADPCMMemory`) を
-追加し、ADPCM-A/B のメモリの読み書きをすべてここに通すようにした。設定しなければ、
-元どおり内部のバッファを読み書きする。ADPCM-B は ROM/RAM 選択ビットに応じて
-ROM モードと RAM モードの別々の空間として呼ぶ。外部メモリの割り当て
-(`FmEngine_SetMemoryEx`) の実現に使う。
-あわせて、ADPCM-B のメモリの読み方を次のように変えた。
-
-- x8 (control2 の bit1) は、x1 と同じく番地順に読み書きする。元の fmgen は x8 を
-  8 個の 1 ビット幅の D-RAM へのビットの振り分けとして読み書きしていた
-  (`NO_BITTYPE_EMULATION` を定義しないとき)。この切り替えを削除し、元の fmgen で
-  定義したときの読み方だけを残した。メモリを D-RAM の中身としてではなく、チップが
-  読み書きするバイトの並びとして扱う
-- ROM モード (control2 の bit0) は、x1/x8 の選択によらず、x8 と同じく 32 バイト
-  単位で番地順に読み書きする。元の fmgen は ROM モードでも bit1 に従って x1/x8 の
-  読み方をしていた
-- control2 を書く前の x1/x8 の刻みを、リセット状態 (x1) に合わせて初期化する
+FmGenEngine は、これに修正と追加実装 (OPN2 / OPNBB など) を加えた
+[fmgen-fix](https://github.com/madscient/fmgen-fix) を、`extern/fmgen/` のサブモジュールとして使う。
+fmgen 0.08 からの変更の一覧は、そのリポジトリの README にある。
 
 ## ライセンス
 
 | コンポーネント | パス | ライセンス |
 |---|---|---|
 | FmGenEngine 独自コード | `src/` | **MIT** ([`LICENSE`](./LICENSE) 参照) |
-| fmgen 本体 + 追加実装 | `extern/fmgen/` | cisc (1998, 2003) 独自ライセンス (MIT非互換) |
+| fmgen (追加実装を含む) | `extern/fmgen/` (サブモジュール) | cisc 氏の fmgen の利用条件 ([原文](https://github.com/madscient/fmgen-fix/blob/main/readme.txt)、Shift_JIS) |
 
 `src/` には、YMEngine (MIT License) から流用・改変した部分を含む。
 `src/FmEngineApi.h` は FMEngineTest (MIT License、Copyright (c) 2026 MadScient) の
 `include/FmEngineApi.h` の写しで、変更していない。
 
-fmgen のライセンス全文は `extern/fmgen/readme.txt` に同梱
-(UTF-8 変換済み、内容は原文と同一)。要点:
-- 由来 (作者・著作権) を明記すること
-- 配布する際はフリーソフトとすること
-- 改変内容を明示すること (→ 本プロジェクトでは `[FmGenEngine]` コメントで明示)
-- `readme.txt` を改変せず添付すること
-- 商用ソフトへの組み込みには作者の事前合意が必要
+ビルドした `FmGenEngine.dll` は fmgen を含むので、DLL を配布するとき、または
+アプリケーションに同梱するときは、MIT License に加えて fmgen の利用条件が掛かる:
+
+- 由来 (fmgen、Copyright (C) cisc 1998, 2003) を明記すること
+- フリーソフトとして配布すること
+- 商用ソフト (シェアウェアを含む) に組み込むときは、事前に fmgen の作者の合意を
+  得ること
+
+fmgen のソースコードを配布するときの条件は、[fmgen-fix](https://github.com/madscient/fmgen-fix) の README を参照。
 
 ## セットアップ
 
 ```bash
-git clone <このリポジトリ>
-cd FmGenEngine
-# extern/fmgen/ には fmgen008.lzh を展開済みのソースが同梱されている
+git clone --recurse-submodules https://github.com/madscient/FMgenEngine
+cd FMgenEngine
+
+# --recurse-submodules を付けずに clone したとき
+git submodule update --init
 ```
 
 ## ビルド (Visual Studio 2022)
