@@ -72,6 +72,20 @@ include しているため。試していない。
 
 ## 経緯
 
+### 2027-01-01 fmgen-fix の OPN 系の FM の直しを取り込む
+
+fmgen-fix を `9d72964` から `bea61f2` に進めた。ラッパーは変えていない。中身と根拠は fmgen-fix の `doc/plan.md` (「OPN 系の FM」) と
+`doc/CHANGES.md` の 21〜23。正解は Nuked-OPN2 と Nuked-OPNB で、実チップとは照らしていない。
+
+- OPN・OPNA・OPNB・OPNBB・OPN2 の FM の音が変わる。大きく変わるのは、SSG-EG、CSM の間の CH3 の音量、LFO、OPN2 の左右 (`B4h` が
+  効くようになった) と LFO (`22h` が効くようになった)
+- OPNA・OPNB・OPNBB・OPN2 は、大きな音の頭打ちが遅くなった。音量は変わらない。頭打ちの分だけ小さくなっていた曲は大きくなる。
+  エンジンの出力は [-1.0, 1.0] に収まる (`softClip`)
+- OPNB (YM2610) の CH1 と CH4 は鳴らない
+- 合成が重くなった。OPN 系の FM で 1.5 倍ほど
+
+確認 (**確認済み**、MSVC 19.51)：`api_test` が全件通る (189 項目)。CMake (Release) のビルドが通る。
+
 ### 2027-01-01 OPZ (YM2414) を足し、OPM・OPP を実チップに合わせた fmgen-fix を取り込む
 
 fmgen-fix を `4906adf` から `9d72964` に進め、`FM::OPZ` を `"OPZ"` の名前で載せた。中身と根拠は fmgen-fix の
