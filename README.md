@@ -37,6 +37,7 @@ DLL 側には特定のオーディオ API (WASAPI 等) への依存がない。
 | `"OPN2"`  | YM2612 (OPN2)  | `FM::OPN2`   | FM6ch + DACチャンネル ★追加実装 |
 | `"OPM"`   | YM2151 (OPM)   | `FM::OPM`    | FM8ch |
 | `"OPP"`   | YM2164 (OPP)   | `FM::OPP`    | FM8ch ★追加実装 |
+| `"OPZ"`   | YM2414 (OPZ)   | `FM::OPZ`    | FM8ch ★追加実装 |
 | `"SSG"`   | YM2149 (SSG)   | `::PSG`      | fmgen 同梱の PSG クラス |
 
 上記以外の名前を渡すと `FmEngine_AddChip` は `FM_ERR_UNKNOWN_CHIP` を返す。
@@ -51,7 +52,7 @@ FmGenEngine/
 ├── extern/
 │   └── fmgen/              fmgen 0.08 (cisc) の改変版 (サブモジュール)
 └── src/
-    ├── FmGenChip.h         fmgenチップラッパー (OPN/OPNA/OPNB/OPNBB/OPN2/OPM/OPP)
+    ├── FmGenChip.h         fmgenチップラッパー (OPN/OPNA/OPNB/OPNBB/OPN2/OPM/OPP/OPZ)
     ├── FmGenExtChip.h      fmgen PSG (SSG) ラッパー
     ├── Resampler.h         チップ本来のレートから出力のレートへの変換
     ├── FmEngine.h          複数チップ管理・SPSCキュー・ゲイン
@@ -146,7 +147,7 @@ FmEngineHandle eng = FmEngine_Create(48000);
 uint32_t n = FmEngine_Inquiry(eng);
 for (uint32_t i = 0; i < n; ++i)
     printf("%s ", FmEngine_GetSupportedChip(eng, i));
-// → OPN OPNA OPNB OPNBB OPN2 OPM OPP SSG
+// → OPN OPNA OPNB OPNBB OPN2 OPM OPP OPZ SSG
 
 // チップを文字列で追加
 uint32_t opnaId;
@@ -191,7 +192,7 @@ ADPCM を持つチップのメモリには、アプリケーションが用意�
 | `ADPCM_A`         | OPNB, OPNBB | ADPCM-A のメモリ |
 | `ADPCM_B`         | OPNB, OPNBB | ADPCM-B のメモリ |
 
-OPN・OPN2・OPM・OPP・SSG は外部メモリを持たない。OPNA のリズム音の内蔵 ROM
+OPN・OPN2・OPM・OPP・OPZ・SSG は外部メモリを持たない。OPNA のリズム音の内蔵 ROM
 (FmEngineApi の仕様の `RHYTHM`) も持たない。リズムは WAV ファイルから鳴らすため
 (「OPNA リズム音源」を参照)。
 
@@ -303,7 +304,7 @@ FmEngine_SetPartGain(eng, opnaId, "SSG", 0.5f, 0.5f);  // SSG を -6 dB
 実際に掛かるゲインは、`FmEngine_SetGain` で設定したチップ全体のゲインと部位の
 ゲインの積。既定値 (1.0) では、FM 部と SSG 部を fmgen 本来のバランスで足し合わせる。
 
-OPN2・OPM・OPP・SSG は部位を持たないので、`FmEngine_SetGain` を使う。未知の `chip_id`、
+OPN2・OPM・OPP・OPZ・SSG は部位を持たないので、`FmEngine_SetGain` を使う。未知の `chip_id`、
 チップが持たない部位の名前、`NULL` を指定すると `FM_ERR_INVALID_ARG` を返す。
 
 チップが持つ部位は `FmEngine_GetPartCount` / `FmEngine_GetPartName` で列挙できる。
@@ -333,7 +334,7 @@ OPN / OPNA では prescale レジスタ (port 0 の `0x2D`〜`0x2F`) の書き�
 | OPN         | clock / 72  | clock / 36 | clock / 24 |
 | OPNA        | clock / 144 | clock / 72 | clock / 48 |
 | OPNB, OPNBB, OPN2 | clock / 144 | 変わらない | 変わらない |
-| OPM, OPP    | clock / 64  | — | — |
+| OPM, OPP, OPZ | clock / 64 | — | — |
 | SSG         | clock / 16  | — | — |
 
 SSG は FM 部を持たないので、トーンのカウンタが進むレートを返す

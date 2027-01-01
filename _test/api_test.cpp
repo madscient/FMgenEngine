@@ -29,6 +29,8 @@
 //            1 回目が鳴ること。CSM のビットが無ければ鳴らないこと。Generate をどう区切っても
 //            出力が同じこと
 //   opp    : OPP の、TL を少しずつ動かす機能が働き、OPM では働かないこと
+//   opz    : OPZ の、EG シフトを掛けた音が離した後も残ること、2 つ目の LFO が働くこと、CSM が
+//            鳴らないこと
 //   memory : 全チップについて、GetMemoryCount / GetMemoryName が列挙する外部メモリの
 //            名前の集合 (OPNA は "RHYTHM" を持たない)。列挙した名前がどれも SetMemory と
 //            SetMemoryEx に渡せること。チップが持たない名前・nullptr・size 0・null の
@@ -108,11 +110,11 @@ static uint32_t clockOf(const char* name) {
     if (!std::strcmp(name, "OPNA")) return 7987200;
     if (!std::strcmp(name, "OPNB") || !std::strcmp(name, "OPNBB")) return 8000000;
     if (!std::strcmp(name, "OPN2")) return 7670453;
-    return 3579545;  // OPM, OPP, SSG
+    return 3579545;  // OPM, OPP, OPZ, SSG
 }
 
 static bool isOpmFamily(const char* name) {
-    return !std::strcmp(name, "OPM") || !std::strcmp(name, "OPP");
+    return !std::strcmp(name, "OPM") || !std::strcmp(name, "OPP") || !std::strcmp(name, "OPZ");
 }
 
 static bool isOpnFamily(const char* name) {
@@ -269,7 +271,7 @@ static bool sameBits(const std::vector<float>& a, const std::vector<float>& b) {
 
 // ---- accept ----------------------------------------------------------------
 static void testAccept() {
-    static const char* const kChips[] = { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "SSG" };
+    static const char* const kChips[] = { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "OPZ", "SSG" };
 
     // clock=0 は拒否し、チップを追加しない。名前を引く前に拒否する
     {
@@ -535,7 +537,7 @@ static void testNative() {
     struct Def { const char* name; uint32_t clock; uint32_t div; };
     const Def defs[] = {
         { "OPN",   3993600, 72 }, { "OPNA", 7987200, 144 }, { "OPNB", 8000000, 144 },
-        { "OPNBB", 8000000, 144 }, { "OPN2", 7670453, 144 }, { "OPM", 3579545, 64 }, { "OPP", 3579545, 64 },
+        { "OPNBB", 8000000, 144 }, { "OPN2", 7670453, 144 }, { "OPM", 3579545, 64 }, { "OPP", 3579545, 64 }, { "OPZ", 3579545, 64 },
         { "SSG",   3579545, 16 },
     };
     for (const auto& d : defs) {
@@ -609,7 +611,13 @@ static Writes opmSine() {
     };
 }
 
+// 左右の両方に出すには、0Ah の bit2 と 30h の bit0 が要る。30h の bit0 は 15h の bit0 が 1 のときに届く
+static Writes opzSine() {
+    return Writes{ { 0, 0x15, 0x01 }, { 0, 0x0A, 0x04 }, { 0, 0x30, 0x01 } } + opmSine();
+}
+
 static Writes toneOf(const char* name) {
+    if (is(name, "OPZ")) return opzSine();
     if (isOpmFamily(name)) return opmSine();
     if (is(name, "SSG")) return ssgTone(200);
     return fmSine(fmChannel(name), 4, 0x26A);
@@ -681,7 +689,7 @@ static void testKernel(const char* name) {
 
 static void testRate() {
     // 出力のレートと音程
-    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "SSG" }) {
+    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "OPZ", "SSG" }) {
         const uint32_t rates[] = { 22050, 44100, 48000, 96000, 192000 };
         double f[5] = {}, worst = 0;
         for (int i = 0; i < 5; ++i) {
@@ -697,7 +705,7 @@ static void testRate() {
     }
 
     // Generate の区切り方
-    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "SSG" }) {
+    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "OPZ", "SSG" }) {
         const Writes w = isOpnFamily(name) ? toneOf(name) + ssgTone(0x11C) : toneOf(name);
         std::mt19937 rng(1);
         const auto a = renderWith(name, {}, w, 20000, 44100, [] { return 20000u; });
@@ -814,7 +822,44 @@ static void testOpp() {
           "opp: TL written with bit 7 set moves slowly on OPP (%.1f dB in 0.5 s), at once on OPM (%.1f dB)", opp, opm);
 }
 
-static const char* const kAllChips[] = { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "SSG" };
+// ---- opz -------------------------------------------------------------------
+// OPZ だけの働き
+static void testOpz() {
+    auto render = [](const Writes& w, uint32_t samples) {
+        const auto out = renderWith("OPZ", {}, w, samples);
+        return std::vector<float>(out.end() - samples, out.end());
+    };
+    auto peak = [](const std::vector<float>& v, size_t from) {
+        float p = 0;
+        for (size_t i = from; i < v.size(); ++i) p = (std::max)(p, std::fabs(v[i]));
+        return static_cast<double>(p);
+    };
+    // EG シフト。3 なら、減衰しきっても 12 dB 下がるだけで残る
+    double level[2] = {};
+    const double full = peak(render(opzSine(), kRate / 4), kRate / 8);
+    for (int shift : { 0, 3 })
+        level[shift != 0] = peak(render(opzSine() + Writes{ { 0, 0xD8, static_cast<uint8_t>(shift << 6 | 0x20) }, { 0, 0x08, 0x00 } }, kRate / 4), kRate / 8);
+    const double left = 20 * std::log10(level[1] / full);
+    check(level[0] == 0 && std::fabs(left + 12) < 0.5, "opz: a note with EG shift 3 stays at %.1f dB after the key off", left);
+
+    // 2 つ目の LFO。矩形波の AM を 1 秒ほどの周期で掛け、38h の bit2 で選んだときだけ揺れる
+    double ratio[2] = {};
+    for (int sel : { 0, 1 }) {
+        const auto v = render(opzSine() + Writes{ { 0, 0xB8, 0x80 }, { 0, 0x1B, 0x04 }, { 0, 0x16, 0xC0 }, { 0, 0x17, 0x7F }, { 0, 0x38, static_cast<uint8_t>(sel << 2 | 1) } }, kRate);
+        double lo = 1, hi = 0;
+        for (size_t i = 0; i + kRate / 50 < v.size(); i += kRate / 50) {
+            const double p = peak(std::vector<float>(v.begin() + i, v.begin() + i + kRate / 50), 0);
+            lo = (std::min)(lo, p);
+            hi = (std::max)(hi, p);
+        }
+        ratio[sel] = 20 * std::log10(hi / lo);
+    }
+    check(ratio[0] < 0.1 && std::fabs(ratio[1] - 24) < 1, "opz: the second LFO moves the level by %.1f dB only when it is selected (%.1f dB)", ratio[1], ratio[0]);
+
+    check(countNonZero(renderWith("OPZ", {}, csmTone("OPZ", true), kRate), 0) == 0, "opz: the CSM bit makes no sound");
+}
+
+static const char* const kAllChips[] = { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "OPZ", "SSG" };
 
 // チップが持つ外部メモリの名前 (並ぶ順序は仕様が定めないので、並べ替えて比べる)。
 // OPNA のリズム音の内蔵 ROM ("RHYTHM") は持たない
@@ -1280,6 +1325,7 @@ int main() {
     testRate();
     testCsm();
     testOpp();
+    testOpz();
     testMemory();
     testMemoryEx();
     testPlay();

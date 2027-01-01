@@ -19,6 +19,7 @@
 //   OPN2  (YM2612) ... FM::OPN2  (FM 6ch + DAC / FmGenEngine 追加)
 //   OPM   (YM2151) ... FM::OPM
 //   OPP   (YM2164) ... FM::OPP   (FmGenEngine 追加)
+//   OPZ   (YM2414) ... FM::OPZ   (FmGenEngine 追加)
 //   SSG   (YM2149) ... ::PSG     (外部ライブラリチップ扱い。ExtChip.h 参照)
 //
 // fmgen の Mix() は「加算合成」である点に注意:
@@ -43,7 +44,7 @@
 //   表現する (実機の YM2608/YM2610 と同じ)。
 //   YMEngine の write(port, reg, value) は port!=0 のとき addr に 0x100 を
 //   加算することで対応させる。
-//   OPN/OPM/OPP はポート概念を持たないため port は無視する。
+//   OPN/OPM/OPP/OPZ はポート概念を持たないため port は無視する。
 //
 // 依存: fmgen 0.08 (cisc) — extern/fmgen 以下 (改変箇所には [FmGenEngine] の印)
 //       C++17 以上
@@ -60,6 +61,7 @@
 #include "opna.h"
 #include "opna_ext.h"   // OPN2 / OPNBB (FmGenEngine 追加実装)
 #include "opp.h"        // OPP (FmGenEngine 追加実装)
+#include "opz.h"        // OPZ (FmGenEngine 追加実装)
 #include "opm.h"
 #include "psg.h"
 
@@ -127,6 +129,7 @@ enum class FmGenChipType {
     OPN2,   // YM2612  (FmGenEngine 追加実装)
     OPM,    // YM2151
     OPP,    // YM2164  (FmGenEngine 追加実装)
+    OPZ,    // YM2414  (FmGenEngine 追加実装)
 };
 
 
@@ -224,7 +227,8 @@ namespace fmgen_detail {
             case FmGenChipType::OPNBB:
             case FmGenChipType::OPN2:  return kOpn[0] * 2;  // 0x2D-0x2F を無視する (1/6 固定)
             case FmGenChipType::OPM:
-            case FmGenChipType::OPP:   return 64;
+            case FmGenChipType::OPP:
+            case FmGenChipType::OPZ:   return 64;
         }
         return 1;
     }
@@ -754,7 +758,7 @@ private:
 };
 
 // =========================================================
-//  FmGenOpmChip — OPM (YM2151) と OPP (YM2164) のラッパー
+//  FmGenOpmChip — OPM (YM2151)・OPP (YM2164)・OPZ (YM2414) のラッパー
 //  ポート概念なし・ADPCM/リズムなし
 // =========================================================
 template<class Chip, FmGenChipType Type>
@@ -764,7 +768,7 @@ public:
         : NativeRateChip(target_rate), m_clock(clock), m_fm_rate(Type, clock)
     {
         if (!m_chip.Init(m_clock, m_fm_rate.fmgenRate(), false))
-            throw std::runtime_error("fmgen: OPM/OPP Init failed");
+            throw std::runtime_error("fmgen: OPM/OPP/OPZ Init failed");
         m_chip.SetTimerInMix(true);
         setNativeRate(m_clock, m_fm_rate.divider());
     }
@@ -782,7 +786,11 @@ public:
     FmGenChipType type()       const override { return Type; }
     uint32_t      clock()      const override { return m_clock; }
     const char*   name()       const override {
-        return Type == FmGenChipType::OPP ? "OPP (YM2164) [fmgen]" : "OPM (YM2151) [fmgen]";
+        switch (Type) {
+            case FmGenChipType::OPP: return "OPP (YM2164) [fmgen]";
+            case FmGenChipType::OPZ: return "OPZ (YM2414) [fmgen]";
+            default:                 return "OPM (YM2151) [fmgen]";
+        }
     }
 
 private:
@@ -813,6 +821,7 @@ inline std::unique_ptr<FmGenChip> createFmGenChip(
         case FmGenChipType::OPN2:  return std::make_unique<FmGenOpn2Chip>(clock, target_rate);
         case FmGenChipType::OPM:   return std::make_unique<FmGenOpmChip<FM::OPM, FmGenChipType::OPM>>(clock, target_rate);
         case FmGenChipType::OPP:   return std::make_unique<FmGenOpmChip<FM::OPP, FmGenChipType::OPP>>(clock, target_rate);
+        case FmGenChipType::OPZ:   return std::make_unique<FmGenOpmChip<FM::OPZ, FmGenChipType::OPZ>>(clock, target_rate);
     }
     return nullptr;
 }
