@@ -33,6 +33,10 @@
 //   SSG は変換を通さず、fmgen に出力のレートで合成させる。fmgen の SSG は
 //   出力のレートで 4 倍に刻んでならす作りで、比の丸めも無いため。
 //
+// タイマー:
+//   fmgen に、合成と一緒に 1 サンプルごとに進めさせる (SetTimerInMix)。タイマーが
+//   音に出るのは CSM だけで、IRQ とステータスは C API に出口が無い。
+//
 // ポート (OPNA/OPNB のレジスタ拡張面):
 //   fmgen は SetReg(addr, data) のアドレス空間上で port1 を addr+0x100 として
 //   表現する (実機の YM2608/YM2610 と同じ)。
@@ -499,6 +503,7 @@ public:
             throw std::runtime_error(std::string("fmgen: Init failed for ") + name());
         if constexpr (kAdpcm) m_chip.SetADPCMMemory(&m_mem);
         m_chip.SetSSGRate(target_rate);
+        m_chip.SetTimerInMix(true);
         setNativeRate(m_clock, m_fm_rate.divider());
     }
 
@@ -708,6 +713,7 @@ public:
     {
         if (!m_chip.Init(m_clock, m_fm_rate.fmgenRate()))
             throw std::runtime_error("fmgen: OPN2::Init failed");
+        m_chip.SetTimerInMix(true);
         setNativeRate(m_clock, m_fm_rate.divider());
     }
 
@@ -754,6 +760,7 @@ public:
     {
         if (!m_chip.Init(m_clock, m_fm_rate.fmgenRate(), false))
             throw std::runtime_error("fmgen: OPM::Init failed");
+        m_chip.SetTimerInMix(true);
         setNativeRate(m_clock, m_fm_rate.divider());
     }
 

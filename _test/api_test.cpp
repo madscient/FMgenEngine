@@ -25,6 +25,9 @@
 //            途中の prescale で音程が変わり、波形が跳ばないこと。レート変換の枠が、使う
 //            ソースの数の違う核でも正しく動くこと (直線補間と、試験だけで使う 4 点の
 //            補間で、位置・区切り・生成する数を見る)
+//   csm    : CSM が、キーオンの書き込み無しで鳴ること。タイマー A の周期ごとに鳴り、始動で
+//            1 回目が鳴ること。CSM のビットが無ければ鳴らないこと。Generate をどう区切っても
+//            出力が同じこと
 //   memory : 全チップについて、GetMemoryCount / GetMemoryName が列挙する外部メモリの
 //            名前の集合 (OPNA は "RHYTHM" を持たない)。列挙した名前がどれも SetMemory と
 //            SetMemoryEx に渡せること。チップが持たない名前・nullptr・size 0・null の
@@ -727,6 +730,55 @@ static void testRate() {
     testKernel<CubicTestKernel>("4-tap test");
 }
 
+// ---- csm -------------------------------------------------------------------
+// キーオンを書かず、タイマー A で鳴らす。周期は約 20 ms。AR 31、RR 15
+static Writes csmTone(const char* name, bool csm) {
+    Writes w = toneOf(name);
+    w.pop_back();  // toneOf の最後はキーオン
+    if (is(name, "OPM")) {
+        const Writes t = { { 0, 0x10, 0x00 }, { 0, 0x11, 0x00 }, { 0, 0x14, static_cast<uint8_t>(csm ? 0x81 : 0x01) } };
+        return w + t;
+    }
+    // CSM は CH3 だけに効く。その間、CH3 はスロットごとの音程 (A8h-AEh) で鳴る
+    for (auto& x : w) if (x.reg >= 0x30) x.reg = static_cast<uint8_t>((x.reg & 0xFC) | 2);
+    for (uint8_t i = 0; i < 3; ++i) {
+        w.push_back({ 0, static_cast<uint8_t>(0xAC + i), 0x22 });
+        w.push_back({ 0, static_cast<uint8_t>(0xA8 + i), 0x6A });
+    }
+    const Writes t = { { 0, 0x24, 0x00 }, { 0, 0x25, 0x00 }, { 0, 0x27, static_cast<uint8_t>(csm ? 0x81 : 0x01) } };
+    return w + t;
+}
+
+static void testCsm() {
+    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM" }) {
+        const auto on  = renderWith(name, {}, csmTone(name, true), kRate);
+        const auto off = renderWith(name, {}, csmTone(name, false), kRate);
+        // 鳴り始め：2 ms 静かだった後に音が出た所
+        int count = 0, quiet = kRate;
+        double first = -1;
+        for (uint32_t i = 0; i < kRate; ++i) {
+            if (std::fabs(on[i * 2]) > 0.02f) {
+                if (quiet > static_cast<int>(kRate / 500)) {
+                    ++count;
+                    if (first < 0) first = i * 1000.0 / kRate;
+                }
+                quiet = 0;
+            } else {
+                ++quiet;
+            }
+        }
+        const double rate = clockOf(name) / (is(name, "OPM") ? 64.0 : is(name, "OPN") ? 72.0 : 144.0);
+        const int expect = static_cast<int>(rate / 1024) + 1;  // 始動の 1 回と、1 秒の間のあふれ
+        check(std::abs(count - expect) <= 1 && first >= 0 && first < 1.0 && countNonZero(off, 0) == 0,
+              "csm %s: %d onsets in 1 s (expect %d), first at %.2f ms, silent without the CSM bit", name, count, expect, first);
+
+        std::mt19937 rng(3);
+        const auto a = renderWith(name, {}, csmTone(name, true), 20000, 44100, [] { return 20000u; });
+        const auto b = renderWith(name, {}, csmTone(name, true), 20000, 44100, [&] { return 1 + static_cast<uint32_t>(rng() % 700); });
+        check(sameBits(a, b), "csm %s: output does not depend on the block size", name);
+    }
+}
+
 static const char* const kAllChips[] = { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "SSG" };
 
 // チップが持つ外部メモリの名前 (並ぶ順序は仕様が定めないので、並べ替えて比べる)。
@@ -1191,6 +1243,7 @@ int main() {
     testDefault();
     testNative();
     testRate();
+    testCsm();
     testMemory();
     testMemoryEx();
     testPlay();

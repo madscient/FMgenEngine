@@ -51,7 +51,7 @@ CMake には組み込んでいない。fmgen のソースと `src/FmGenEngine.cp
 
 | ファイル | 見ていること |
 |---|---|
-| `api_test.cpp` | `AddChip` が clock=0 を拒否すること。`GetPartCount` / `GetPartName` が列挙する部位の名前、列挙した名前の受け付け・既定値・読み戻し、チップが持たない名前や不正な引数の拒否 (accept)。部位 `FM` が FM と ADPCM に、`SSG` が SSG に掛かること、L/R が独立なこと、チップのゲインとの積になること (route)。チップのレートが出力のレートと同じになるクロックで、既定のゲインの出力が fmgen の `Mix` と全サンプル一致すること (default)。出力のレートによらず音程が同じこと、`Generate` の区切り方で出力が変わらないこと、鳴っている途中の prescale、レート変換の枠が長い核でも動くこと (rate)。`GetNativeRate` の値と、その値が fmgen の実際のレートであることを FM と SSG の音程から確かめる。単体 SSG と OPN 系の SSG 部のトーン周波数が TP から正しく決まること (native)。`GetMemoryCount` / `GetMemoryName` が列挙する外部メモリの名前 (OPNA は `RHYTHM` を持たない)、列挙した名前がどれも `SetMemory` に渡せること、持たない名前や不正な引数の拒否、エンジンが data に書き込まないこと (memory)。`SetMemoryEx` が受け付ける名前と範囲の検査、`SetMemory` が割り当てを置き換えること (memex)。OPNA の ADPCM-B が ROM/RAM 選択ビットの側のメモリだけを読むこと、`SetMemory` の `ADPCM_B_ROMMODE` が ROM モードで鳴りチップの書き込みを捨てること、ROM モードの番地の単位と並び、ブロックを分けても同じ出力になること (play)。転送が RAM のブロックにその場で入り ROM には入らないこと、入る時点、ROM モードと x8 の転送の行き先、RAM のブロックを複製しないこと (store)。割り当ての無い番地で 0 を読み書き込みを捨てること、OPNB が落ちないこと (unmapped) |
+| `api_test.cpp` | `AddChip` が clock=0 を拒否すること。`GetPartCount` / `GetPartName` が列挙する部位の名前、列挙した名前の受け付け・既定値・読み戻し、チップが持たない名前や不正な引数の拒否 (accept)。部位 `FM` が FM と ADPCM に、`SSG` が SSG に掛かること、L/R が独立なこと、チップのゲインとの積になること (route)。チップのレートが出力のレートと同じになるクロックで、既定のゲインの出力が fmgen の `Mix` と全サンプル一致すること (default)。出力のレートによらず音程が同じこと、`Generate` の区切り方で出力が変わらないこと、鳴っている途中の prescale、レート変換の枠が長い核でも動くこと (rate)。CSM がタイマー A の始動と周期で鳴ること (csm)。`GetNativeRate` の値と、その値が fmgen の実際のレートであることを FM と SSG の音程から確かめる。単体 SSG と OPN 系の SSG 部のトーン周波数が TP から正しく決まること (native)。`GetMemoryCount` / `GetMemoryName` が列挙する外部メモリの名前 (OPNA は `RHYTHM` を持たない)、列挙した名前がどれも `SetMemory` に渡せること、持たない名前や不正な引数の拒否、エンジンが data に書き込まないこと (memory)。`SetMemoryEx` が受け付ける名前と範囲の検査、`SetMemory` が割り当てを置き換えること (memex)。OPNA の ADPCM-B が ROM/RAM 選択ビットの側のメモリだけを読むこと、`SetMemory` の `ADPCM_B_ROMMODE` が ROM モードで鳴りチップの書き込みを捨てること、ROM モードの番地の単位と並び、ブロックを分けても同じ出力になること (play)。転送が RAM のブロックにその場で入り ROM には入らないこと、入る時点、ROM モードと x8 の転送の行き先、RAM のブロックを複製しないこと (store)。割り当ての無い番地で 0 を読み書き込みを捨てること、OPNB が落ちないこと (unmapped) |
 
 Windows (vcvars64.bat を通した cmd、リポジトリ直下で):
 
@@ -67,10 +67,28 @@ include しているため。試していない。
 
 走らせる場面: `FmGenChip.h` / `FmGenExtChip.h` / `FmEngine.h` / `FmGenEngine.cpp`
 の部位・ゲイン・レート・クロック・外部メモリまわり (名前の表を含む)、`Resampler.h`、fmgen の `Mix` / `MixSplit` /
-`SetPrescaler` / `SetSSGRate` / ADPCM のメモリアクセス (`ReadRAM` / `WriteRAM` / `ReadRAMN` /
+`SetPrescaler` / `SetSSGRate` / タイマー / ADPCM のメモリアクセス (`ReadRAM` / `WriteRAM` / `ReadRAMN` /
 `ADPCMAMix`、差し替え口) を変えたとき。
 
 ## 経緯
+
+### 2027-01-01 fmgen-fix の OPM とエンベロープの直しを取り込み、タイマーを進める
+
+fmgen-fix を `d8c876b` から `4eee01a` に進めた。中身と根拠は fmgen-fix の `doc/plan.md` と `doc/CHANGES.md`。
+
+- FmGenEngine の側で変えたのは、FM のチップに `SetTimerInMix(true)` を呼ぶ 1 行ずつだけ。これまで DLL は
+  タイマーを進めておらず、CSM が鳴らなかった
+- タイマーは IRQ とステータスにも関わるが、C API に出口が無いので、音に出るのは CSM だけ
+
+外から見える変化：
+
+- OPM の音程の揺れ、DT2、エンベロープ、ノイズ、CSM の音が変わる
+- OPN 系の FM のエンベロープと CSM の音が変わる。SSG と ADPCM は変わらない
+- FMEngineTest の対照 (`dev/hwtest/control/FmGenEngine_*`) は、描き直しが要る。OPM の残り (fmgen-fix の M10・M12)
+  でも音が変わるので、その後にまとめて描き直すとよい
+
+確認 (**確認済み**、MSVC 19.51)：`api_test` が全件通る (167 項目)。`SetTimerInMix` を外した版は、`csm` の 6 項目で
+落ちる。CMake (Release) のビルドが通る。
 
 ### 2027-01-01 FM をチップ本来のレートで合成し、出力のレートに変換する
 
