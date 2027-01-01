@@ -72,6 +72,23 @@ include しているため。試していない。
 
 ## 経緯
 
+### 2027-01-01 fmgen-fix の、波形と左右の和の直しを取り込む
+
+fmgen-fix を `4eee01a` から `b12497f` に進めた。中身と根拠は fmgen-fix の `doc/plan.md` (M10・M12・M22〜M24) と
+`doc/CHANGES.md` の 15。FmGenEngine のコードは変えていない。
+
+外から見える変化：
+
+- FM を持つチップの、変調した音の波形が変わる。SSG と ADPCM は変わらない
+- OPM は、左右の出力が半サンプル分ずれて足される (チップの作り)。両方に出した音も、左右で完全には同じ波形にならない
+- OPM は、大きな音を重ねたときに 16 ビットで頭打ちになる。直す前は、その 2 倍まで出ていた
+- OPM の LFO の三角波と矩形波、揺らした音のエンベロープの速さ、ノイズの音の大きさと AM が変わる
+
+OPM は、これで一区切りになった。FMEngineTest の対照 (`dev/hwtest/control/FmGenEngine_*`) のうち、OPM の分は描き直して
+よい。OPN 系は、fmgen-fix の段取りの 5 でまた変わる。
+
+確認 (**確認済み**、MSVC 19.51)：`api_test` が全件通る (167 項目)。CMake (Release) のビルドが通る。
+
 ### 2027-01-01 fmgen-fix の OPM とエンベロープの直しを取り込み、タイマーを進める
 
 fmgen-fix を `d8c876b` から `4eee01a` に進めた。中身と根拠は fmgen-fix の `doc/plan.md` と `doc/CHANGES.md`。
