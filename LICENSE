@@ -23,7 +23,7 @@ SOFTWARE.
 ---
 
 NOTE: This MIT License applies only to the FmGenEngine wrapper/engine code
-located under `src/` (FmGenChip.h, FmGenExtChip.h, FmEngine.h,
+located under `src/` (FmGenChip.h, FmGenExtChip.h, FmEngine.h, Resampler.h,
 FmGenEngine.cpp/.def/.rc) and to the build scripts (CMakeLists.txt, cmake/).
 
 `src/FmEngineApi.h` is an unmodified copy of `include/FmEngineApi.h` from

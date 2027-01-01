@@ -27,12 +27,11 @@
 //   float に変換することでこれを吸収する。
 //
 // レート変換:
-//   fmgen は Init/SetRate に直接出力レートを渡せるため、ymfm 版のような
-//   外付け LinearResampler は不要。ただし OPNA::SetRate はサンプリングレート
-//   変更時にリズムサンプルの step を再計算するだけで FM 部分は
-//   RebuildTimeTable() で追従する。
-//   nativeRate() は実機の FM 部のレートを API 仕様のために返すだけで、
-//   生成には使わない。
+//   FM (ADPCM・リズムを含む) は、fmgen にチップ本来のレートを渡して合成し、
+//   Resampler.h で出力のレートに変換する。fmgen に出力のレートを渡すと、比を
+//   7 ビットに丸めるので音程がずれ、エンベロープと LFO の刻みもチップと変わる。
+//   SSG は変換を通さず、fmgen に出力のレートで合成させる。fmgen の SSG は
+//   出力のレートで 4 倍に刻んでならす作りで、比の丸めも無いため。
 //
 // ポート (OPNA/OPNB のレジスタ拡張面):
 //   fmgen は SetReg(addr, data) のアドレス空間上で port1 を addr+0x100 として
@@ -57,6 +56,8 @@
 #include "opna_ext.h"   // OPN2 / OPNBB (FmGenEngine 追加実装)
 #include "opm.h"
 #include "psg.h"
+
+#include "Resampler.h"
 
 #include <array>
 #include <atomic>
@@ -225,21 +226,34 @@ namespace fmgen_detail {
     class FmRate {
     public:
         FmRate(FmGenChipType type, uint32_t clock)
-            : m_type(type), m_clock(clock), m_rate(clock / fmDivider(type, 0)) {}
+            : m_type(type), m_clock(clock), m_divider(fmDivider(type, 0)),
+              m_rate(clock / m_divider) {}
 
-        void onWrite(uint32_t port, uint8_t reg) {
+        // レートが変わったら true
+        bool onWrite(uint32_t port, uint8_t reg) {
             const bool prescalable = m_type == FmGenChipType::OPN
                                   || m_type == FmGenChipType::OPNA;
-            if (prescalable && port == 0 && reg >= 0x2d && reg <= 0x2f)
-                m_rate.store(m_clock / fmDivider(m_type, reg - 0x2d),
-                             std::memory_order_relaxed);
+            if (!prescalable || port != 0 || reg < 0x2d || reg > 0x2f) return false;
+            const uint32_t divider = fmDivider(m_type, reg - 0x2d);
+            if (divider == m_divider) return false;
+            m_divider = divider;
+            m_rate.store(m_clock / m_divider, std::memory_order_relaxed);
+            return true;
         }
 
         uint32_t rate() const { return m_rate.load(std::memory_order_relaxed); }
 
+        // オーディオスレッド用。レートは clock / divider() Hz (端数あり)
+        uint32_t divider() const { return m_divider; }
+
+        // fmgen の Init / SetRate に渡すレート。fmgen は同じ切り捨てをした値との比を
+        // 取るので、比はちょうど 1 になる。0 を渡すと 0 で割る
+        uint32_t fmgenRate() const { return (std::max)(m_clock / m_divider, 1u); }
+
     private:
         FmGenChipType         m_type;
         uint32_t              m_clock;
+        uint32_t              m_divider;
         std::atomic<uint32_t> m_rate;
     };
 }
@@ -360,6 +374,9 @@ public:
     virtual void        generate(float* out_l, float* out_r, uint32_t samples,
                                  const PartGains& gains) = 0;
     virtual void        setTargetRate(uint32_t target_rate) = 0;
+    // レート変換の補間の方式。変換を通さないチップでは何もしない。
+    // スレッドセーフではない (オーディオスレッドを始める前に呼ぶこと)
+    virtual void        setResampleMethod(ResampleMethod /*method*/) {}
     // FM 部のネイティブサンプルレート (Hz、端数切り捨て)
     virtual uint32_t    nativeRate() const = 0;
     virtual FmGenChipType type() const = 0;
@@ -405,25 +422,63 @@ namespace fmgen_detail {
         }
     }
 
-    // ゲインが 1.0 なら、FM と SSG を1本のバッファに足してから変換したときと
-    // ビット単位で同じ値になる。2^24 未満の整数に 2 の冪を掛けた値は float で
-    // 正確に表せるので、それぞれの積も、その和も丸められない。
-    inline void mixSplitToFloat(const std::vector<FM::Sample>& fm,
-                                 const std::vector<FM::Sample>& ssg,
-                                 const PartGains& g,
-                                 float* out_l, float* out_r, uint32_t n) {
+    // out に入っている FM (kScale を掛けた後の値) に FM のゲインを掛け、SSG を足す。
+    // レート変換を通らず (チップのレートと出力のレートが同じで)、ゲインが 1.0 なら、
+    // FM と SSG を1本のバッファに足してから変換したときとビット単位で同じ値になる。
+    // 2^24 未満の整数に 2 の冪を掛けた値は float で正確に表せるので、それぞれの積も、
+    // その和も丸められない。
+    inline void applyPartGains(const std::vector<FM::Sample>& ssg, const PartGains& g,
+                               float* out_l, float* out_r, uint32_t n) {
         constexpr size_t kFm  = static_cast<size_t>(ChipPart::OPN_FM);
         constexpr size_t kSsg = static_cast<size_t>(ChipPart::OPN_SSG);
-        const float fm_l  = g.l[kFm]  * kScale, fm_r  = g.r[kFm]  * kScale;
+        const float fm_l  = g.l[kFm], fm_r = g.r[kFm];
         const float ssg_l = g.l[kSsg] * kScale, ssg_r = g.r[kSsg] * kScale;
         for (uint32_t i = 0; i < n; ++i) {
-            out_l[i] = static_cast<float>(fm[i * 2 + 0]) * fm_l
-                     + static_cast<float>(ssg[i * 2 + 0]) * ssg_l;
-            out_r[i] = static_cast<float>(fm[i * 2 + 1]) * fm_r
-                     + static_cast<float>(ssg[i * 2 + 1]) * ssg_r;
+            out_l[i] = out_l[i] * fm_l + static_cast<float>(ssg[i * 2 + 0]) * ssg_l;
+            out_r[i] = out_r[i] * fm_r + static_cast<float>(ssg[i * 2 + 1]) * ssg_r;
         }
     }
 }
+
+// =========================================================
+//  NativeRateChip
+//  本来のレートで合成し、出力のレートに変換するチップの共通部分。
+//  派生クラスは generateNative を実装し、コンストラクタで setNativeRate を呼ぶ。
+// =========================================================
+class NativeRateChip : public FmGenChip, protected NativeSource {
+public:
+    void setResampleMethod(ResampleMethod method) final {
+        m_resampler = makeResampler(method);
+        setupResampler();
+    }
+
+    void setTargetRate(uint32_t target_rate) override {
+        m_target_rate = target_rate;
+        setupResampler();
+    }
+
+protected:
+    explicit NativeRateChip(uint32_t target_rate)
+        : m_resampler(makeResampler(kDefaultResampleMethod)), m_target_rate(target_rate) {}
+
+    // 本来のレートは clock / divider Hz
+    void setNativeRate(uint32_t clock, uint32_t divider) {
+        m_src_num = clock;
+        m_src_den = divider;
+        setupResampler();
+    }
+
+    void generateResampled(float* out_l, float* out_r, uint32_t samples) {
+        m_resampler->process(*this, out_l, out_r, samples);
+    }
+
+private:
+    void setupResampler() { m_resampler->setup(m_src_num, m_src_den, m_target_rate); }
+
+    std::unique_ptr<StereoResampler> m_resampler;
+    uint32_t m_target_rate;
+    uint32_t m_src_num = 1, m_src_den = 1;
+};
 
 // =========================================================
 //  OpnFamilyChip<ChipImpl, TType>
@@ -433,16 +488,18 @@ namespace fmgen_detail {
 //  異なるため、各特殊化ポイントを policy として外出しする。
 // =========================================================
 template<typename ChipImpl, FmGenChipType TType>
-class OpnFamilyChip final : public FmGenChip {
+class OpnFamilyChip final : public NativeRateChip {
     static constexpr bool kAdpcm = TType != FmGenChipType::OPN;
 
 public:
     explicit OpnFamilyChip(uint32_t clock, uint32_t target_rate)
-        : m_clock(clock), m_fm_rate(TType, clock)
+        : NativeRateChip(target_rate), m_clock(clock), m_fm_rate(TType, clock)
     {
-        if (!initImpl(target_rate))
+        if (!initImpl(m_fm_rate.fmgenRate()))
             throw std::runtime_error(std::string("fmgen: Init failed for ") + name());
         if constexpr (kAdpcm) m_chip.SetADPCMMemory(&m_mem);
+        m_chip.SetSSGRate(target_rate);
+        setNativeRate(m_clock, m_fm_rate.divider());
     }
 
     // m_chip が m_mem を指すので写せない
@@ -453,21 +510,24 @@ public:
         const uint32_t addr = (port != 0) ? (static_cast<uint32_t>(reg) + 0x100u)
                                            : static_cast<uint32_t>(reg);
         m_chip.SetReg(addr, value);
-        m_fm_rate.onWrite(port, reg);
+        if (m_fm_rate.onWrite(port, reg)) {
+            m_chip.SetRate(m_clock, m_fm_rate.fmgenRate(), false);
+            setNativeRate(m_clock, m_fm_rate.divider());
+        }
     }
 
     void generate(float* out_l, float* out_r, uint32_t samples,
                   const PartGains& gains) override {
         if (samples == 0) return;
-        const size_t n = static_cast<size_t>(samples) * 2;
-        m_work.assign(n, 0);     // fmgen の Mix 系は加算合成
-        m_work_ssg.assign(n, 0);
-        m_chip.MixSplit(m_work.data(), m_work_ssg.data(), static_cast<int>(samples));
-        fmgen_detail::mixSplitToFloat(m_work, m_work_ssg, gains, out_l, out_r, samples);
+        generateResampled(out_l, out_r, samples);
+        m_work_ssg.assign(static_cast<size_t>(samples) * 2, 0);  // fmgen の Mix 系は加算合成
+        m_chip.MixSplit(nullptr, m_work_ssg.data(), static_cast<int>(samples));
+        fmgen_detail::applyPartGains(m_work_ssg, gains, out_l, out_r, samples);
     }
 
     void setTargetRate(uint32_t target_rate) override {
-        m_chip.SetRate(m_clock, target_rate, false);
+        m_chip.SetSSGRate(target_rate);
+        NativeRateChip::setTargetRate(target_rate);
     }
 
     NamedList<ChipPart> parts() const override {
@@ -526,8 +586,14 @@ public:
     const char*   name()       const override;
 
 private:
+    void generateNative(float* l, float* r, uint32_t n) override {
+        m_work.assign(static_cast<size_t>(n) * 2, 0);
+        m_chip.MixSplit(m_work.data(), nullptr, static_cast<int>(n));
+        fmgen_detail::mixBufferToFloat(m_work, l, r, n);
+    }
+
     // ---- チップ種別ごとの特殊化ポイント ----
-    bool initImpl(uint32_t target_rate);
+    bool initImpl(uint32_t rate);
     bool loadRhythmSamplesImpl(const char* dir_path);
 
     fmgen_detail::AdpcmMemoryMap m_mem;  // m_chip が指すので、m_chip より先に作り後に壊す
@@ -550,8 +616,8 @@ template<> inline const char* OpnFamilyChip<FM::OPNB, FmGenChipType::OPNB>::name
 //  ポート概念なし・ADPCM/リズムなし
 // ---------------------------------------------------------
 template<>
-inline bool OpnFamilyChip<FM::OPN, FmGenChipType::OPN>::initImpl(uint32_t target_rate) {
-    return m_chip.Init(m_clock, target_rate, false, nullptr);
+inline bool OpnFamilyChip<FM::OPN, FmGenChipType::OPN>::initImpl(uint32_t rate) {
+    return m_chip.Init(m_clock, rate, false, nullptr);
 }
 template<>
 inline bool OpnFamilyChip<FM::OPN, FmGenChipType::OPN>::loadRhythmSamplesImpl(
@@ -564,8 +630,8 @@ inline bool OpnFamilyChip<FM::OPN, FmGenChipType::OPN>::loadRhythmSamplesImpl(
 //  FM/SSG/ADPCM-B チャンネルへの影響はない。
 // ---------------------------------------------------------
 template<>
-inline bool OpnFamilyChip<FM::OPNA, FmGenChipType::OPNA>::initImpl(uint32_t target_rate) {
-    if (!m_chip.Init(m_clock, target_rate, false, nullptr))
+inline bool OpnFamilyChip<FM::OPNA, FmGenChipType::OPNA>::initImpl(uint32_t rate) {
+    if (!m_chip.Init(m_clock, rate, false, nullptr))
         return false;
     // DLL と同じフォルダを基準に 2608_BD.WAV 等を探してロードする。
     // getDllDir() が空文字列の場合は fmgen のデフォルト動作
@@ -591,8 +657,8 @@ inline bool OpnFamilyChip<FM::OPNA, FmGenChipType::OPNA>::loadRhythmSamplesImpl(
 //  渡す。
 // ---------------------------------------------------------
 template<>
-inline bool OpnFamilyChip<FM::OPNB, FmGenChipType::OPNB>::initImpl(uint32_t target_rate) {
-    return m_chip.Init(m_clock, target_rate, false, nullptr, 0, nullptr, 1 << 24);
+inline bool OpnFamilyChip<FM::OPNB, FmGenChipType::OPNB>::initImpl(uint32_t rate) {
+    return m_chip.Init(m_clock, rate, false, nullptr, 0, nullptr, 1 << 24);
 }
 template<>
 inline bool OpnFamilyChip<FM::OPNB, FmGenChipType::OPNB>::loadRhythmSamplesImpl(
@@ -616,8 +682,8 @@ OpnFamilyChip<FM::OPNBB, FmGenChipType::OPNBB>::name() const {
 
 // initImpl 特殊化 (OPNB と同じ)
 template<>
-inline bool OpnFamilyChip<FM::OPNBB, FmGenChipType::OPNBB>::initImpl(uint32_t target_rate) {
-    return m_chip.Init(m_clock, target_rate, false, nullptr, 0, nullptr, 1 << 24);
+inline bool OpnFamilyChip<FM::OPNBB, FmGenChipType::OPNBB>::initImpl(uint32_t rate) {
+    return m_chip.Init(m_clock, rate, false, nullptr, 0, nullptr, 1 << 24);
 }
 
 template<>
@@ -635,13 +701,14 @@ using FmGenOpnbbChip = OpnFamilyChip<FM::OPNBB, FmGenChipType::OPNBB>;
 //  OpnFamilyChip テンプレートは OPNB 系の ADPCM 管理メンバを持つため
 //  OPN2 には合わないので独立クラスとして実装する。
 // =========================================================
-class FmGenOpn2Chip final : public FmGenChip {
+class FmGenOpn2Chip final : public NativeRateChip {
 public:
     explicit FmGenOpn2Chip(uint32_t clock, uint32_t target_rate)
-        : m_clock(clock), m_fm_rate(FmGenChipType::OPN2, clock)
+        : NativeRateChip(target_rate), m_clock(clock), m_fm_rate(FmGenChipType::OPN2, clock)
     {
-        if (!m_chip.Init(m_clock, target_rate))
+        if (!m_chip.Init(m_clock, m_fm_rate.fmgenRate()))
             throw std::runtime_error("fmgen: OPN2::Init failed");
+        setNativeRate(m_clock, m_fm_rate.divider());
     }
 
     // OPN2 もポート0/1 で CH1〜3 / CH4〜6 を分離する。
@@ -651,19 +718,11 @@ public:
             ? (static_cast<uint32_t>(reg) + 0x100u)
             : static_cast<uint32_t>(reg);
         m_chip.SetReg(addr, value);
-        m_fm_rate.onWrite(port, reg);
     }
 
     void generate(float* out_l, float* out_r, uint32_t samples,
                   const PartGains& /*gains*/) override {
-        if (samples == 0) return;
-        m_work.assign(static_cast<size_t>(samples) * 2, 0);
-        m_chip.Mix(m_work.data(), static_cast<int>(samples));
-        fmgen_detail::mixBufferToFloat(m_work, out_l, out_r, samples);
-    }
-
-    void setTargetRate(uint32_t target_rate) override {
-        m_chip.SetRate(m_clock, target_rate);
+        generateResampled(out_l, out_r, samples);
     }
 
     uint32_t      nativeRate() const override { return m_fm_rate.rate(); }
@@ -672,6 +731,12 @@ public:
     const char*   name()       const override { return "OPN2 (YM2612) [fmgen]"; }
 
 private:
+    void generateNative(float* l, float* r, uint32_t n) override {
+        m_work.assign(static_cast<size_t>(n) * 2, 0);
+        m_chip.Mix(m_work.data(), static_cast<int>(n));
+        fmgen_detail::mixBufferToFloat(m_work, l, r, n);
+    }
+
     FM::OPN2                m_chip;
     uint32_t                 m_clock;
     fmgen_detail::FmRate     m_fm_rate;
@@ -682,13 +747,14 @@ private:
 //  FmGenOpmChip — OPM (YM2151) ラッパー
 //  ポート概念なし・ADPCM/リズムなし
 // =========================================================
-class FmGenOpmChip final : public FmGenChip {
+class FmGenOpmChip final : public NativeRateChip {
 public:
     explicit FmGenOpmChip(uint32_t clock, uint32_t target_rate)
-        : m_clock(clock)
+        : NativeRateChip(target_rate), m_clock(clock), m_fm_rate(FmGenChipType::OPM, clock)
     {
-        if (!m_chip.Init(m_clock, target_rate, false))
+        if (!m_chip.Init(m_clock, m_fm_rate.fmgenRate(), false))
             throw std::runtime_error("fmgen: OPM::Init failed");
+        setNativeRate(m_clock, m_fm_rate.divider());
     }
 
     void write(uint32_t /*port*/, uint8_t reg, uint8_t value) override {
@@ -697,26 +763,24 @@ public:
 
     void generate(float* out_l, float* out_r, uint32_t samples,
                   const PartGains& /*gains*/) override {
-        if (samples == 0) return;
-        m_work.assign(static_cast<size_t>(samples) * 2, 0);
-        m_chip.Mix(m_work.data(), static_cast<int>(samples));
-        fmgen_detail::mixBufferToFloat(m_work, out_l, out_r, samples);
+        generateResampled(out_l, out_r, samples);
     }
 
-    void setTargetRate(uint32_t target_rate) override {
-        m_chip.SetRate(m_clock, target_rate, false);
-    }
-
-    uint32_t      nativeRate() const override {
-        return m_clock / fmgen_detail::fmDivider(FmGenChipType::OPM, 0);
-    }
+    uint32_t      nativeRate() const override { return m_fm_rate.rate(); }
     FmGenChipType type()       const override { return FmGenChipType::OPM; }
     uint32_t      clock()      const override { return m_clock; }
     const char*   name()       const override { return "OPM (YM2151) [fmgen]"; }
 
 private:
+    void generateNative(float* l, float* r, uint32_t n) override {
+        m_work.assign(static_cast<size_t>(n) * 2, 0);
+        m_chip.Mix(m_work.data(), static_cast<int>(n));
+        fmgen_detail::mixBufferToFloat(m_work, l, r, n);
+    }
+
     FM::OPM                 m_chip;
     uint32_t                 m_clock;
+    fmgen_detail::FmRate     m_fm_rate;
     std::vector<FM::Sample>  m_work;
 };
 

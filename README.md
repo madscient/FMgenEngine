@@ -52,6 +52,7 @@ FmGenEngine/
 └── src/
     ├── FmGenChip.h         fmgenチップラッパー (OPN/OPNA/OPNB/OPNBB/OPN2/OPM)
     ├── FmGenExtChip.h      fmgen PSG (SSG) ラッパー
+    ├── Resampler.h         チップ本来のレートから出力のレートへの変換
     ├── FmEngine.h          複数チップ管理・SPSCキュー・ゲイン
     ├── FmEngineApi.h       DLL公開 C ABI 宣言 (FmEngineApi の正本の写し)
     ├── FmGenEngine.cpp     DLL公開 C ABI 実装
@@ -337,7 +338,10 @@ OPN / OPNA では prescale レジスタ (port 0 の `0x2D`〜`0x2F`) の書き�
 SSG は FM 部を持たないので、トーンのカウンタが進むレートを返す
 (トーン周波数 = このレート / (2 × TP) = clock / (32 × TP))。
 
-fmgen は出力サンプルレートで直接波形を生成するので、この値は生成には使われない。
+FM 部 (ADPCM・リズムを含む) は、このレートで合成してから、直線補間で出力のサンプルレートに変換する。
+音程は出力のサンプルレートによらない。直線補間なので、高い音は少し小さくなる (OPM の 3.58 MHz で、
+10 kHz が約 −0.9 dB、15 kHz が約 −2.1 dB)。このレートと出力のサンプルレートが同じなら、変換しない。
+SSG は、出力のサンプルレートで直接合成する。
 
 ## クロック
 

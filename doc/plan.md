@@ -51,7 +51,7 @@ CMake には組み込んでいない。fmgen のソースと `src/FmGenEngine.cp
 
 | ファイル | 見ていること |
 |---|---|
-| `api_test.cpp` | `AddChip` が clock=0 を拒否すること。`GetPartCount` / `GetPartName` が列挙する部位の名前、列挙した名前の受け付け・既定値・読み戻し、チップが持たない名前や不正な引数の拒否 (accept)。部位 `FM` が FM と ADPCM に、`SSG` が SSG に掛かること、L/R が独立なこと、チップのゲインとの積になること (route)。既定のゲインで fmgen の `Mix` と全サンプル一致すること (default)。`GetNativeRate` の値と、その値が fmgen の実際のレートであることを FM と SSG の音程から確かめる。単体 SSG と OPN 系の SSG 部のトーン周波数が TP から正しく決まること (native)。`GetMemoryCount` / `GetMemoryName` が列挙する外部メモリの名前 (OPNA は `RHYTHM` を持たない)、列挙した名前がどれも `SetMemory` に渡せること、持たない名前や不正な引数の拒否、エンジンが data に書き込まないこと (memory)。`SetMemoryEx` が受け付ける名前と範囲の検査、`SetMemory` が割り当てを置き換えること (memex)。OPNA の ADPCM-B が ROM/RAM 選択ビットの側のメモリだけを読むこと、`SetMemory` の `ADPCM_B_ROMMODE` が ROM モードで鳴りチップの書き込みを捨てること、ROM モードの番地の単位と並び、ブロックを分けても同じ出力になること (play)。転送が RAM のブロックにその場で入り ROM には入らないこと、入る時点、ROM モードと x8 の転送の行き先、RAM のブロックを複製しないこと (store)。割り当ての無い番地で 0 を読み書き込みを捨てること、OPNB が落ちないこと (unmapped) |
+| `api_test.cpp` | `AddChip` が clock=0 を拒否すること。`GetPartCount` / `GetPartName` が列挙する部位の名前、列挙した名前の受け付け・既定値・読み戻し、チップが持たない名前や不正な引数の拒否 (accept)。部位 `FM` が FM と ADPCM に、`SSG` が SSG に掛かること、L/R が独立なこと、チップのゲインとの積になること (route)。チップのレートが出力のレートと同じになるクロックで、既定のゲインの出力が fmgen の `Mix` と全サンプル一致すること (default)。出力のレートによらず音程が同じこと、`Generate` の区切り方で出力が変わらないこと、鳴っている途中の prescale、レート変換の枠が長い核でも動くこと (rate)。`GetNativeRate` の値と、その値が fmgen の実際のレートであることを FM と SSG の音程から確かめる。単体 SSG と OPN 系の SSG 部のトーン周波数が TP から正しく決まること (native)。`GetMemoryCount` / `GetMemoryName` が列挙する外部メモリの名前 (OPNA は `RHYTHM` を持たない)、列挙した名前がどれも `SetMemory` に渡せること、持たない名前や不正な引数の拒否、エンジンが data に書き込まないこと (memory)。`SetMemoryEx` が受け付ける名前と範囲の検査、`SetMemory` が割り当てを置き換えること (memex)。OPNA の ADPCM-B が ROM/RAM 選択ビットの側のメモリだけを読むこと、`SetMemory` の `ADPCM_B_ROMMODE` が ROM モードで鳴りチップの書き込みを捨てること、ROM モードの番地の単位と並び、ブロックを分けても同じ出力になること (play)。転送が RAM のブロックにその場で入り ROM には入らないこと、入る時点、ROM モードと x8 の転送の行き先、RAM のブロックを複製しないこと (store)。割り当ての無い番地で 0 を読み書き込みを捨てること、OPNB が落ちないこと (unmapped) |
 
 Windows (vcvars64.bat を通した cmd、リポジトリ直下で):
 
@@ -66,16 +66,61 @@ Windows 以外ではビルドできない。**推測**: fmgen の `headers.h` �
 include しているため。試していない。
 
 走らせる場面: `FmGenChip.h` / `FmGenExtChip.h` / `FmEngine.h` / `FmGenEngine.cpp`
-の部位・ゲイン・レート・クロック・外部メモリまわり (名前の表を含む)、fmgen の `Mix` / `MixSplit` /
-`SetPrescaler` / ADPCM のメモリアクセス (`ReadRAM` / `WriteRAM` / `ReadRAMN` /
+の部位・ゲイン・レート・クロック・外部メモリまわり (名前の表を含む)、`Resampler.h`、fmgen の `Mix` / `MixSplit` /
+`SetPrescaler` / `SetSSGRate` / ADPCM のメモリアクセス (`ReadRAM` / `WriteRAM` / `ReadRAMN` /
 `ADPCMAMix`、差し替え口) を変えたとき。
 
-テストは `operator new` を「確保したメモリを 0 で埋める」ものに差し替えている。
-fmgen に未初期化のまま使われるメンバがあり (下の「気づいたが手を付けていない
-こと」)、そのままでは同じ書き込みをした2つのインスタンスの出力が一致しない
-ため。fmgen を直した場合もこの差し替えは残してよい。
-
 ## 経緯
+
+### 2027-01-01 FM をチップ本来のレートで合成し、出力のレートに変換する
+
+fmgen-fix の作業計画 (fmgen-fix の `doc/plan.md`) の R1・R2。fmgen に出力のレートを渡すと、チップとの比を
+7 ビットに丸めるので音程がずれ、エンベロープと LFO の刻みもチップと変わる。
+
+#### 利用者と決めたこと
+
+- FM はチップ本来のレートで合成し、変換は FmGenEngine が持つ
+- 補間はまず直線補間 (YMEngine と同じ方式) にし、**方式を後から足して選べる作りにしておく**。
+  見送った案：最初から窓付き sinc にする (高音は落ちないが、計算が増え、新しく作る必要がある)
+
+#### 相談せずに決めたこと
+
+- 変換は `src/Resampler.h` に分けた。枠 (`KernelResampler`) がソースの持ち越しと位置の計算を受け持ち、方式は
+  核 (`LinearKernel`) だけを書く。核が使うソースの数は 2 以上の偶数で、長い核も同じ枠に載る。足し方は
+  ファイルの冒頭に書いた
+- 選ぶ口は内部の `FmEngine::setResampleMethod` まで。**C API には出していない**。方式が 1 つの間は選ぶものが無く、
+  出すなら FmEngineApi の仕様 (FMEngineTest) の改定になるため。2 つ目を足すときに利用者と決める
+- 変換を通すのは FM (ADPCM・リズムを含む) だけで、OPN 系の SSG と単体の SSG は、今までどおり出力のレートで
+  合成する。理由は fmgen-fix の `doc/plan.md` の「SSG だけを別のレートで合成する口」
+- prescale が変わったら、fmgen に渡すレートも変える。比がいつも 1 になるので、fmgen の中の、全部の
+  インスタンスが共有する表 (`lfotable`) も、いつも同じ値になる
+- 部位のゲインは、FM には変換の後で掛ける。今までと同じく、ブロックの頭から効く
+
+#### 外から見える変化
+
+- FM を持つチップの出力が全部変わる。単体の SSG は変わらない
+- 音程が、出力のレートによらず、クロックから計算した値になる (直す前は、出力 48 kHz で約 0.5〜3.5 セント、
+  192 kHz の OPN2 で最大 23.7 セントずれていた)
+- 高音が少し小さくなる。計算が増える
+- 鳴っている途中で prescale を変えると、音程がその場で変わる。直す前は、鳴っている音の音程は変わらないことが
+  あった (OPNA)
+- FMEngineTest の対照 (`dev/hwtest/control/FmGenEngine_*`) は、描き直しが要る
+
+#### 確認
+
+**確認済み** (MSVC 19.51)：
+
+- `api_test` が全件通る (155 項目)。音程のずれは、出力 22050〜192000 Hz の 5 通り × 7 チップで 0.005 セント以内
+- 直す前の版に同じ試験を掛けると、27 項目が落ちる。改変した版 5 通り (SSG のレートを設定しない、prescale で
+  fmgen のレートを変えない、prescale で変換の比を変えない、位置の端数を捨てる、SSG のゲインを 1.0001 倍する) も、
+  それぞれ落ちる
+- 高音の大きさ：OPM の正弦波で、直す前との差は 3.5 kHz が −0.1 dB、7 kHz が −0.5 dB、10.6 kHz が −1.0 dB、
+  14.1 kHz が −1.8 dB (出力 48 kHz)。直線補間の計算値と 0.1 dB 以内で合う
+- 計算の量：OPM の 8 音で、出力 1 秒ぶんが 7.9 ms から 9.1 ms になった (このビルドと PC での値)
+- CMake (Release) のビルドが通る
+- メモリを 0 で埋める `operator new` を試験から外した。fmgen-fix がメンバを初期化するようになり、要らなくなった
+
+見ていないもの：OPNA のリズム (WAV が要る)、Debug 構成、聞き比べ。
 
 ### 2027-01-01 fmgen-fix を src/ と doc/ に分ける
 
@@ -801,7 +846,7 @@ FmGenEngine は改定前から `GetNativeRate` で出力サンプルレートを
 
 #### 気づいたが手を付けていないこと
 
-1. **fmgen の出力が実行ごとに変わる**。**確認済み**: 改定前の同じ DLL を2つ
+1. **fmgen の出力が実行ごとに変わる** (→ 2027-01-01、fmgen-fix で直した)。**確認済み**: 改定前の同じ DLL を2つ
    読み込んで同じ書き込みをすると、SSG・OPM・ADPCM-B の出力が食い違う。メモリを
    0 で埋めると一致する。原因の1つは、`PSG` の `scount` / `ncount` / `ecount` を
    コンストラクタでも `Reset()` でも初期化していないこと (コードで確認)。

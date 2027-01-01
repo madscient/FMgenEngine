@@ -93,6 +93,7 @@ public:
     // fmgen チップ追加。既定のクロックは持たない (clock=0 は std::invalid_argument)。
     uint32_t addChip(FmGenChipType type, uint32_t clock) {
         auto chip = createFmGenChip(type, clock, m_sample_rate);
+        chip->setResampleMethod(m_resample_method);
         return registerChip(std::move(chip));
     }
 
@@ -104,6 +105,14 @@ public:
     }
 
     uint32_t sampleRate() const { return m_sample_rate; }
+
+    // レート変換の補間の方式。追加済みのチップと、これから追加するチップに効く。
+    // オーディオスレッドを始める前に呼ぶこと (スレッドセーフではない)
+    void setResampleMethod(ResampleMethod method) {
+        m_resample_method = method;
+        for (auto& chip : m_chips) chip->setResampleMethod(method);
+    }
+    ResampleMethod resampleMethod() const { return m_resample_method; }
     size_t   chipCount()  const { return m_chips.size(); }
 
     // ゲイン設定 (任意スレッドから呼べる)
@@ -288,6 +297,7 @@ private:
     using PartGainSet = std::array<ChipGain, kChipPartCount>;
 
     uint32_t                                m_sample_rate;
+    ResampleMethod                          m_resample_method = kDefaultResampleMethod;
     std::vector<std::unique_ptr<FmGenChip>>     m_chips;
     std::vector<std::unique_ptr<ChipGain>>      m_gains;   // unique_ptr: atomic は vector 再確保でムーブ不可
     std::vector<std::unique_ptr<PartGainSet>>   m_part_gains;

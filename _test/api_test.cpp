@@ -11,14 +11,20 @@
 //            に掛かること。片方だけを鳴らし、鳴っていない側の部位を 0 にしても出力が
 //            変わらず、鳴っている側を 0 にすると無音になることを見る。L/R を別々に
 //            掛けること。チップのゲインと部位のゲインが掛け算になること
-//   default: 既定のゲインで、ラッパーの出力が fmgen の Mix (FM と SSG を1本の
-//            バッファに足す) を float に直した値と全サンプル一致すること。対照として、
+//   default: チップのレートが出力のレートと同じになるクロックで、既定のゲインの
+//            ラッパーの出力が fmgen の Mix (FM と SSG を1本のバッファに足す) を
+//            float に直した値と全サンプル一致すること。対照として、
 //            SSG のゲインを 0.5 にすると一致しないことも見る。ラッパーは ADPCM の
 //            メモリを差し替え口から読み書きし、fmgen 単体は自分のバッファを使うので、
 //            ADPCM を鳴らすケース (OPNA は x1 と、x8 の転送と再生) はその照合も兼ねる
 //   native : GetNativeRate の値 (prescale の書き込みを含む)。その値が fmgen が実際に
 //            使っているレートであることを、FM の音程 (fnum から計算) と SSG の音程
 //            (TP から計算) を測って確かめる
+//   rate   : 出力のレートによらず FM の音程が同じで、OPN 系はクロックから計算した値で
+//            あること。Generate をどう区切っても出力がビット単位で同じこと。鳴っている
+//            途中の prescale で音程が変わり、波形が跳ばないこと。レート変換の枠が、使う
+//            ソースの数の違う核でも正しく動くこと (直線補間と、試験だけで使う 4 点の
+//            補間で、位置・区切り・生成する数を見る)
 //   memory : 全チップについて、GetMemoryCount / GetMemoryName が列挙する外部メモリの
 //            名前の集合 (OPNA は "RHYTHM" を持たない)。列挙した名前がどれも SetMemory と
 //            SetMemoryEx に渡せること。チップが持たない名前・nullptr・size 0・null の
@@ -45,10 +51,6 @@
 //   unmapped: 何も割り当てない OPNA でレジスタ経由で転送しても鳴らないこと。OPNB/OPNBB
 //            がブロックの後ろや割り当ての無い番地で 0 を読み、落ちないこと
 //
-// fmgen には未初期化のまま使われるメンバがある (PSG のカウンタなど) ため、確保した
-// メモリを 0 で埋める operator new に差し替えて、インスタンス間で出力を比べられる
-// ようにしている。
-//
 // 全件通れば終了コード 0。
 
 #include "FmEngineApi.h"
@@ -61,35 +63,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
-#include <malloc.h>
-#include <new>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
-
-// ---- 0 で埋める operator new ---------------------------------------------
-static void* zalloc(std::size_t n) { return std::calloc(1, n ? n : 1); }
-static void* zallocAligned(std::size_t n, std::align_val_t a) {
-    void* p = _aligned_malloc(n ? n : 1, static_cast<std::size_t>(a));
-    if (p) std::memset(p, 0, n ? n : 1);
-    return p;
-}
-void* operator new(std::size_t n) { if (void* p = zalloc(n)) return p; throw std::bad_alloc(); }
-void* operator new[](std::size_t n) { if (void* p = zalloc(n)) return p; throw std::bad_alloc(); }
-void* operator new(std::size_t n, const std::nothrow_t&) noexcept { return zalloc(n); }
-void* operator new[](std::size_t n, const std::nothrow_t&) noexcept { return zalloc(n); }
-void* operator new(std::size_t n, std::align_val_t a) { if (void* p = zallocAligned(n, a)) return p; throw std::bad_alloc(); }
-void* operator new[](std::size_t n, std::align_val_t a) { if (void* p = zallocAligned(n, a)) return p; throw std::bad_alloc(); }
-void* operator new(std::size_t n, std::align_val_t a, const std::nothrow_t&) noexcept { return zallocAligned(n, a); }
-void* operator new[](std::size_t n, std::align_val_t a, const std::nothrow_t&) noexcept { return zallocAligned(n, a); }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, std::align_val_t) noexcept { _aligned_free(p); }
-void operator delete[](void* p, std::align_val_t) noexcept { _aligned_free(p); }
-void operator delete(void* p, std::size_t, std::align_val_t) noexcept { _aligned_free(p); }
-void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { _aligned_free(p); }
 
 // ---- 共通 ------------------------------------------------------------------
 static int g_fail = 0;
@@ -232,17 +209,20 @@ using Setup = std::function<void(FmEngineHandle, uint32_t)>;
 
 // L/R を交互に並べた出力
 static std::vector<float> renderWith(const char* name, const Setup& setup, const Writes& writes,
-                                     uint32_t samples) {
-    FmEngineHandle e = FmEngine_Create(kRate);
+                                     uint32_t samples, uint32_t rate = kRate,
+                                     const std::function<uint32_t()>& block = [] { return 480u; }) {
+    FmEngineHandle e = FmEngine_Create(rate);
     uint32_t id = 0;
     FmEngine_AddChip(e, name, clockOf(name), &id);
     if (setup) setup(e, id);
     for (const auto& w : writes) FmEngine_Write(e, id, w.reg, w.val, w.port);
 
     std::vector<float> out;
-    std::vector<float> l(480), r(480);
+    std::vector<float> l, r;
     for (uint32_t done = 0; done < samples; ) {
-        const uint32_t n = std::min<uint32_t>(480, samples - done);
+        const uint32_t n = std::min<uint32_t>(block(), samples - done);
+        l.resize(n);
+        r.resize(n);
         FmEngine_Generate(e, l.data(), r.data(), n);
         for (uint32_t i = 0; i < n; ++i) { out.push_back(l[i]); out.push_back(r[i]); }
         done += n;
@@ -494,25 +474,27 @@ static bool initOpnb(Opnb& c, uint32_t clock, const Memory& mem) {
 }
 
 static void testDefault() {
+    // 本来のレートが kRate ちょうどになるクロック。レート変換は素通しになる
+    const uint32_t opn = kRate * 72, opna = kRate * 144;
     const Writes ssg = ssgTone(0x11C) + Writes{ { 0, 0x02, 0x80 }, { 0, 0x07, 0x3C }, { 0, 0x09, 0x0C } };
-    defaultOne<FM::OPN>(FmGenChipType::OPN, "OPN", clockOf("OPN"),
+    defaultOne<FM::OPN>(FmGenChipType::OPN, "OPN", opn,
                         fmSine(0, 4, 0x26A) + ssg, {}, initOpn);
     const Memory ma = adpcmMemory("OPNA");
-    defaultOne<FM::OPNA>(FmGenChipType::OPNA, "OPNA", clockOf("OPNA"),
+    defaultOne<FM::OPNA>(FmGenChipType::OPNA, "OPNA", opna,
                          fmSine(0, 4, 0x26A) + ssg + opnaAdpcmB(), ma, initOpna);
     // x8 の転送と再生
-    defaultOne<FM::OPNA>(FmGenChipType::OPNA, "OPNA x8", clockOf("OPNA"),
+    defaultOne<FM::OPNA>(FmGenChipType::OPNA, "OPNA x8", opna,
                          fmSine(0, 4, 0x26A) + ssg + opnaTransfer(0x02, 0x10, noiseBytes(0x800, 9))
                          + opnaAdpcmB(0xC2, 0x08, 0x5F), ma, initOpna);
     const Memory mb = adpcmMemory("OPNB");
     const Writes wb = fmSine(1, 4, 0x26A) + ssg + opnbAdpcmA() + opnbAdpcmB();
-    defaultOne<FM::OPNB>(FmGenChipType::OPNB, "OPNB", clockOf("OPNB"), wb, mb, initOpnb<FM::OPNB>);
-    defaultOne<FM::OPNBB>(FmGenChipType::OPNBB, "OPNBB", clockOf("OPNBB"), wb, mb, initOpnb<FM::OPNBB>);
+    defaultOne<FM::OPNB>(FmGenChipType::OPNB, "OPNB", opna, wb, mb, initOpnb<FM::OPNB>);
+    defaultOne<FM::OPNBB>(FmGenChipType::OPNBB, "OPNBB", opna, wb, mb, initOpnb<FM::OPNBB>);
 }
 
 // ---- native ----------------------------------------------------------------
 // 負から 0 以上に変わる点を線形補間で求め、最初と最後の間の周期数から周波数を出す
-static double measureFreq(const std::vector<float>& lr) {
+static double measureFreq(const std::vector<float>& lr, uint32_t rate = kRate) {
     double first = -1, last = -1;
     int crossings = 0;
     for (size_t i = 1; i < lr.size() / 2; ++i) {
@@ -524,8 +506,10 @@ static double measureFreq(const std::vector<float>& lr) {
             ++crossings;
         }
     }
-    return crossings > 1 ? (crossings - 1) * static_cast<double>(kRate) / (last - first) : 0.0;
+    return crossings > 1 ? (crossings - 1) * static_cast<double>(rate) / (last - first) : 0.0;
 }
+
+static double cents(double a, double b) { return 1200.0 * std::log2(a / b); }
 
 static uint32_t nativeRateAfter(const char* name, uint32_t clock, const Writes& w) {
     FmEngineHandle e = FmEngine_Create(kRate);
@@ -573,8 +557,8 @@ static void testNative() {
             const auto out = render(p.name, pw + fmSine(fmChannel(p.name), block, fnum), {}, Gains{}, 4800 + kRate);
             const std::vector<float> tail(out.begin() + 4800 * 2, out.end());
             const double f = measureFreq(tail);
-            const double fexp = fnum * std::ldexp(1.0, block - 1) * got / 1048576.0;
-            check(got == expect && std::fabs(f / fexp - 1.0) < 0.005,
+            const double fexp = fnum * std::ldexp(1.0, block - 1) * p.clock / p.div[k] / 1048576.0;
+            check(got == expect && std::fabs(cents(f, fexp)) < 0.05,
                   "native %s prescale %s: rate %u (expect %u), tone %.2f Hz (from rate %.2f Hz)",
                   p.name, k == 0 ? "none" : (k == 1 ? "2D" : (k == 2 ? "2E" : "2F")),
                   got, expect, f, fexp);
@@ -608,6 +592,141 @@ static void testNative() {
 }
 
 // ---- memory ----------------------------------------------------------------
+// ---- rate ------------------------------------------------------------------
+static Writes opmSine() {
+    return {
+        { 0, 0x20, 0xC7 }, { 0, 0x28, 0x4A }, { 0, 0x60, 0x7F }, { 0, 0x68, 0x7F }, { 0, 0x70, 0x7F },
+        { 0, 0x58, 0x01 }, { 0, 0x78, 0x00 }, { 0, 0x98, 0x1F }, { 0, 0xB8, 0x00 }, { 0, 0xD8, 0x00 },
+        { 0, 0xF8, 0x0F }, { 0, 0x08, 0x40 },
+    };
+}
+
+static Writes toneOf(const char* name) {
+    if (is(name, "OPM")) return opmSine();
+    if (is(name, "SSG")) return ssgTone(200);
+    return fmSine(fmChannel(name), 4, 0x26A);
+}
+
+// 試験だけで使う、4 点の補間 (Catmull-Rom)
+struct CubicTestKernel {
+    static constexpr uint32_t kTaps = 4;
+    void setup(double) {}
+    float at(const float* w, float t) const {
+        const float a = -0.5f * w[0] + 1.5f * w[1] - 1.5f * w[2] + 0.5f * w[3];
+        const float b = w[0] - 2.5f * w[1] + 2.0f * w[2] - 0.5f * w[3];
+        const float c = -0.5f * w[0] + 0.5f * w[2];
+        return ((a * t + b) * t + c) * t + w[1];
+    }
+};
+
+// n 番目の値が L は n、R は -n の列
+class RampSource final : public NativeSource {
+public:
+    void generateNative(float* l, float* r, uint32_t n) override {
+        for (uint32_t i = 0; i < n; ++i, ++count) {
+            l[i] = static_cast<float>(count);
+            r[i] = -static_cast<float>(count);
+        }
+    }
+    uint64_t count = 0;
+};
+
+template<class Kernel>
+static void testKernel(const char* name) {
+    struct Ratio { uint64_t num; uint32_t den, dst; };
+    const Ratio ratios[] = {
+        { 3579545, 64, 48000 }, { 3579545, 64, 96000 }, { 8000000, 144, 44100 }, { 240000, 1, 48000 }, { 1000, 1, 48000 },
+    };
+    for (const auto& q : ratios) {
+        const double ratio = static_cast<double>(q.num) / q.den / q.dst;
+        const uint32_t total = 20000;
+        std::vector<float> whole[2], split[2];
+        double worst = 0;
+        bool ahead = false;
+        for (int k = 0; k < 2; ++k) {
+            KernelResampler<Kernel> rs;
+            rs.setup(q.num, q.den, q.dst);
+            RampSource src;
+            std::mt19937 rng(7);
+            auto& out = k ? split : whole;
+            out[0].resize(total);
+            out[1].resize(total);
+            for (uint32_t done = 0; done < total; ) {
+                const uint32_t n = k ? std::min<uint32_t>(1 + rng() % 300, total - done) : total;
+                rs.process(src, out[0].data() + done, out[1].data() + done, n);
+                done += n;
+                // チップの時間が、出力の時間より 1 サンプルより先に進まないこと
+                ahead |= src.count > static_cast<uint64_t>(done * ratio + 1e-6) + 1;
+            }
+        }
+        for (uint32_t i = 0; i < total; ++i) {
+            const double expect = i * ratio - Kernel::kTaps / 2;
+            if (expect < Kernel::kTaps) continue;  // 先頭の、0 が混ざる所
+            worst = (std::max)(worst, std::fabs(whole[0][i] - expect) / (std::max)(1.0, expect * 1e-3));
+            worst = (std::max)(worst, std::fabs(whole[1][i] + expect) / (std::max)(1.0, expect * 1e-3));
+        }
+        check(worst < 1e-2 && !ahead && whole[0] == split[0] && whole[1] == split[1],
+              "rate %s kernel: ratio %.3f (position error %.1e, %s, %s)", name, ratio, worst,
+              ahead ? "runs ahead" : "not ahead", whole[0] == split[0] ? "block size does not matter" : "blocks differ");
+    }
+}
+
+static void testRate() {
+    // 出力のレートと音程
+    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "SSG" }) {
+        const uint32_t rates[] = { 22050, 44100, 48000, 96000, 192000 };
+        double f[5] = {}, worst = 0;
+        for (int i = 0; i < 5; ++i) {
+            const auto out = renderWith(name, {}, toneOf(name), rates[i] + rates[i] / 10, rates[i]);
+            f[i] = measureFreq(std::vector<float>(out.begin() + rates[i] / 10 * 2, out.end()), rates[i]);
+        }
+        const double ref = (is(name, "OPM") || is(name, "SSG")) ? f[2]
+            : 0x26A * 8.0 * clockOf(name) / (is(name, "OPN") ? 72 : 144) / 1048576.0;
+        for (double v : f) worst = (std::max)(worst, std::fabs(cents(v, ref)));
+        // 単体の SSG は出力のレートで合成するので、矩形波の端の位置が 1/4 サンプル単位になる
+        check(worst < (is(name, "SSG") ? 0.5 : 0.05),
+              "rate %s: %.3f Hz at 22050/44100/48000/96000/192000 Hz (worst %.3f cents)", name, ref, worst);
+    }
+
+    // Generate の区切り方
+    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "SSG" }) {
+        const Writes w = isOpnFamily(name) ? toneOf(name) + ssgTone(0x11C) : toneOf(name);
+        std::mt19937 rng(1);
+        const auto a = renderWith(name, {}, w, 20000, 44100, [] { return 20000u; });
+        const auto b = renderWith(name, {}, w, 20000, 44100, [&] { return 1 + static_cast<uint32_t>(rng() % 700); });
+        check(sameBits(a, b) && countNonZero(a, 0) > 10000, "rate %s: output does not depend on the block size", name);
+    }
+
+    // 鳴っている途中の prescale
+    for (const char* name : { "OPN", "OPNA" }) {
+        FmEngineHandle e = FmEngine_Create(kRate);
+        uint32_t id = 0;
+        FmEngine_AddChip(e, name, clockOf(name), &id);
+        for (const auto& w : toneOf(name)) FmEngine_Write(e, id, w.reg, w.val, w.port);
+        const uint32_t half = 9600;
+        std::vector<float> l(half * 2), r(half * 2), a, b;
+        FmEngine_Generate(e, l.data(), r.data(), half);
+        FmEngine_Write(e, id, 0x2E, 0, 0);
+        FmEngine_Generate(e, l.data() + half, r.data() + half, half);
+        FmEngine_Destroy(e);
+        float step = 0;  // 変えた後の、隣り合うサンプルの差の最大
+        for (uint32_t i = 4800; i < half; ++i) { a.push_back(l[i]); a.push_back(0); }
+        for (uint32_t i = half + 480; i < half * 2; ++i) {
+            b.push_back(l[i]); b.push_back(0);
+            step = (std::max)(step, std::fabs(l[i] - l[i - 1]));
+        }
+        float jump = 0;
+        for (uint32_t i = half - 2; i < half + 4; ++i) jump = (std::max)(jump, std::fabs(l[i] - l[i - 1]));
+        const double c = cents(measureFreq(b), measureFreq(a));
+        check(std::fabs(c - 1200) < 1.0 && jump <= step * 1.05f,
+              "rate %s: prescale while sounding raises the tone by %.2f cents, step %.4f (max of the tone %.4f)",
+              name, c, jump, step);
+    }
+
+    testKernel<LinearKernel>("linear");
+    testKernel<CubicTestKernel>("4-tap test");
+}
+
 static const char* const kAllChips[] = { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "SSG" };
 
 // チップが持つ外部メモリの名前 (並ぶ順序は仕様が定めないので、並べ替えて比べる)。
@@ -1071,6 +1190,7 @@ int main() {
     testRoute();
     testDefault();
     testNative();
+    testRate();
     testMemory();
     testMemoryEx();
     testPlay();
