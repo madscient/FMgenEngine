@@ -35,6 +35,7 @@ add_library(FmEngineApi SHARED
     ${FMGEN_SRC_DIR}/fmgen.cpp
     ${FMGEN_SRC_DIR}/opna.cpp
     ${FMGEN_SRC_DIR}/opm.cpp
+    ${FMGEN_SRC_DIR}/opp.cpp
     ${FMGEN_SRC_DIR}/psg.cpp
     ${FMGEN_SRC_DIR}/fmtimer.cpp
     ${FMGEN_SRC_DIR}/file.cpp

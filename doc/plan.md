@@ -51,7 +51,7 @@ CMake には組み込んでいない。fmgen のソースと `src/FmGenEngine.cp
 
 | ファイル | 見ていること |
 |---|---|
-| `api_test.cpp` | `AddChip` が clock=0 を拒否すること。`GetPartCount` / `GetPartName` が列挙する部位の名前、列挙した名前の受け付け・既定値・読み戻し、チップが持たない名前や不正な引数の拒否 (accept)。部位 `FM` が FM と ADPCM に、`SSG` が SSG に掛かること、L/R が独立なこと、チップのゲインとの積になること (route)。チップのレートが出力のレートと同じになるクロックで、既定のゲインの出力が fmgen の `Mix` と全サンプル一致すること (default)。出力のレートによらず音程が同じこと、`Generate` の区切り方で出力が変わらないこと、鳴っている途中の prescale、レート変換の枠が長い核でも動くこと (rate)。CSM がタイマー A の始動と周期で鳴ること (csm)。`GetNativeRate` の値と、その値が fmgen の実際のレートであることを FM と SSG の音程から確かめる。単体 SSG と OPN 系の SSG 部のトーン周波数が TP から正しく決まること (native)。`GetMemoryCount` / `GetMemoryName` が列挙する外部メモリの名前 (OPNA は `RHYTHM` を持たない)、列挙した名前がどれも `SetMemory` に渡せること、持たない名前や不正な引数の拒否、エンジンが data に書き込まないこと (memory)。`SetMemoryEx` が受け付ける名前と範囲の検査、`SetMemory` が割り当てを置き換えること (memex)。OPNA の ADPCM-B が ROM/RAM 選択ビットの側のメモリだけを読むこと、`SetMemory` の `ADPCM_B_ROMMODE` が ROM モードで鳴りチップの書き込みを捨てること、ROM モードの番地の単位と並び、ブロックを分けても同じ出力になること (play)。転送が RAM のブロックにその場で入り ROM には入らないこと、入る時点、ROM モードと x8 の転送の行き先、RAM のブロックを複製しないこと (store)。割り当ての無い番地で 0 を読み書き込みを捨てること、OPNB が落ちないこと (unmapped) |
+| `api_test.cpp` | `AddChip` が clock=0 を拒否すること。`GetPartCount` / `GetPartName` が列挙する部位の名前、列挙した名前の受け付け・既定値・読み戻し、チップが持たない名前や不正な引数の拒否 (accept)。部位 `FM` が FM と ADPCM に、`SSG` が SSG に掛かること、L/R が独立なこと、チップのゲインとの積になること (route)。チップのレートが出力のレートと同じになるクロックで、既定のゲインの出力が fmgen の `Mix` と全サンプル一致すること (default)。出力のレートによらず音程が同じこと、`Generate` の区切り方で出力が変わらないこと、鳴っている途中の prescale、レート変換の枠が長い核でも動くこと (rate)。CSM がタイマー A の始動と周期で鳴ること (csm)。OPP の TL が少しずつ動くこと (opp)。`GetNativeRate` の値と、その値が fmgen の実際のレートであることを FM と SSG の音程から確かめる。単体 SSG と OPN 系の SSG 部のトーン周波数が TP から正しく決まること (native)。`GetMemoryCount` / `GetMemoryName` が列挙する外部メモリの名前 (OPNA は `RHYTHM` を持たない)、列挙した名前がどれも `SetMemory` に渡せること、持たない名前や不正な引数の拒否、エンジンが data に書き込まないこと (memory)。`SetMemoryEx` が受け付ける名前と範囲の検査、`SetMemory` が割り当てを置き換えること (memex)。OPNA の ADPCM-B が ROM/RAM 選択ビットの側のメモリだけを読むこと、`SetMemory` の `ADPCM_B_ROMMODE` が ROM モードで鳴りチップの書き込みを捨てること、ROM モードの番地の単位と並び、ブロックを分けても同じ出力になること (play)。転送が RAM のブロックにその場で入り ROM には入らないこと、入る時点、ROM モードと x8 の転送の行き先、RAM のブロックを複製しないこと (store)。割り当ての無い番地で 0 を読み書き込みを捨てること、OPNB が落ちないこと (unmapped) |
 
 Windows (vcvars64.bat を通した cmd、リポジトリ直下で):
 
@@ -71,6 +71,18 @@ include しているため。試していない。
 `ADPCMAMix`、差し替え口) を変えたとき。
 
 ## 経緯
+
+### 2027-01-01 OPP (YM2164) を足す
+
+fmgen-fix を `b12497f` から `4906adf` に進め、`FM::OPP` を `"OPP"` の名前で載せた。中身と根拠は fmgen-fix の
+`doc/plan.md` (P1〜P4) と `doc/CHANGES.md` の 16。
+
+- 名前 `"OPP"` は NukedEngine と同じ (利用者と決めた、2027-01-01)
+- ラッパーは OPM と同じ形なので、`FmGenOpmChip` をテンプレートにして両方で使う。OPM の音は変わらない
+- チップの一覧では `"OPM"` の次に置いた。`FmEngine_GetSupportedChip` の番号は、`"SSG"` が 6 から 7 に変わる。
+  仕様ではチップを名前で指定し、番号は一覧を出すときにだけ使うので、影響は無いと見た
+
+確認 (**確認済み**、MSVC 19.51)：`api_test` が全件通る (178 項目。OPP の分が 11 増えた)。CMake (Release) のビルドが通る。
 
 ### 2027-01-01 fmgen-fix の、波形と左右の和の直しを取り込む
 

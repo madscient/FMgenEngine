@@ -8,7 +8,7 @@
 // FmEngineApi の仕様 (FMEngineTest の docs/FmEngineApi.md) に準拠する。
 //
 // 対応チップ (AddChip の name 引数):
-//   "OPN"  / "OPNA" / "OPNB" / "OPNBB" / "OPN2" / "OPM" / "SSG"
+//   "OPN"  / "OPNA" / "OPNB" / "OPNBB" / "OPN2" / "OPM" / "OPP" / "SSG"
 // 非対応チップは FM_ERR_UNKNOWN_CHIP を返す。
 //
 // このファイルだけが FmEngine の C++ ヘッダを include する。
@@ -55,6 +55,7 @@ static constexpr ChipDef kChipDefs[] = {
     { "OPNBB", FmGenChipType::OPNBB, {},                      false },
     { "OPN2",  FmGenChipType::OPN2,  {},                      false },
     { "OPM",   FmGenChipType::OPM,   {},                      false },
+    { "OPP",   FmGenChipType::OPP,   {},                      false },
     { "SSG",   {},                   FmGenExtChipType::SSG,   true  },
 };
 static constexpr uint32_t kChipDefCount =
@@ -115,7 +116,7 @@ FmEngine_GetSupportedChip(FmEngineHandle /*h*/, uint32_t index) {
 
 // =========================================================
 //  チップ追加
-//  name: "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "SSG"
+//  name: "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "SSG"
 // =========================================================
 FMENGINE_API FmResult FMENGINE_CALL
 FmEngine_AddChip(FmEngineHandle h, const char* name,

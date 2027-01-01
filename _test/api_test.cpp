@@ -28,6 +28,7 @@
 //   csm    : CSM が、キーオンの書き込み無しで鳴ること。タイマー A の周期ごとに鳴り、始動で
 //            1 回目が鳴ること。CSM のビットが無ければ鳴らないこと。Generate をどう区切っても
 //            出力が同じこと
+//   opp    : OPP の、TL を少しずつ動かす機能が働き、OPM では働かないこと
 //   memory : 全チップについて、GetMemoryCount / GetMemoryName が列挙する外部メモリの
 //            名前の集合 (OPNA は "RHYTHM" を持たない)。列挙した名前がどれも SetMemory と
 //            SetMemoryEx に渡せること。チップが持たない名前・nullptr・size 0・null の
@@ -107,7 +108,11 @@ static uint32_t clockOf(const char* name) {
     if (!std::strcmp(name, "OPNA")) return 7987200;
     if (!std::strcmp(name, "OPNB") || !std::strcmp(name, "OPNBB")) return 8000000;
     if (!std::strcmp(name, "OPN2")) return 7670453;
-    return 3579545;  // OPM, SSG
+    return 3579545;  // OPM, OPP, SSG
+}
+
+static bool isOpmFamily(const char* name) {
+    return !std::strcmp(name, "OPM") || !std::strcmp(name, "OPP");
 }
 
 static bool isOpnFamily(const char* name) {
@@ -264,7 +269,7 @@ static bool sameBits(const std::vector<float>& a, const std::vector<float>& b) {
 
 // ---- accept ----------------------------------------------------------------
 static void testAccept() {
-    static const char* const kChips[] = { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "SSG" };
+    static const char* const kChips[] = { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "SSG" };
 
     // clock=0 は拒否し、チップを追加しない。名前を引く前に拒否する
     {
@@ -530,7 +535,7 @@ static void testNative() {
     struct Def { const char* name; uint32_t clock; uint32_t div; };
     const Def defs[] = {
         { "OPN",   3993600, 72 }, { "OPNA", 7987200, 144 }, { "OPNB", 8000000, 144 },
-        { "OPNBB", 8000000, 144 }, { "OPN2", 7670453, 144 }, { "OPM", 3579545, 64 },
+        { "OPNBB", 8000000, 144 }, { "OPN2", 7670453, 144 }, { "OPM", 3579545, 64 }, { "OPP", 3579545, 64 },
         { "SSG",   3579545, 16 },
     };
     for (const auto& d : defs) {
@@ -605,7 +610,7 @@ static Writes opmSine() {
 }
 
 static Writes toneOf(const char* name) {
-    if (is(name, "OPM")) return opmSine();
+    if (isOpmFamily(name)) return opmSine();
     if (is(name, "SSG")) return ssgTone(200);
     return fmSine(fmChannel(name), 4, 0x26A);
 }
@@ -676,14 +681,14 @@ static void testKernel(const char* name) {
 
 static void testRate() {
     // 出力のレートと音程
-    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "SSG" }) {
+    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "SSG" }) {
         const uint32_t rates[] = { 22050, 44100, 48000, 96000, 192000 };
         double f[5] = {}, worst = 0;
         for (int i = 0; i < 5; ++i) {
             const auto out = renderWith(name, {}, toneOf(name), rates[i] + rates[i] / 10, rates[i]);
             f[i] = measureFreq(std::vector<float>(out.begin() + rates[i] / 10 * 2, out.end()), rates[i]);
         }
-        const double ref = (is(name, "OPM") || is(name, "SSG")) ? f[2]
+        const double ref = (isOpmFamily(name) || is(name, "SSG")) ? f[2]
             : 0x26A * 8.0 * clockOf(name) / (is(name, "OPN") ? 72 : 144) / 1048576.0;
         for (double v : f) worst = (std::max)(worst, std::fabs(cents(v, ref)));
         // 単体の SSG は出力のレートで合成するので、矩形波の端の位置が 1/4 サンプル単位になる
@@ -692,7 +697,7 @@ static void testRate() {
     }
 
     // Generate の区切り方
-    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "SSG" }) {
+    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "SSG" }) {
         const Writes w = isOpnFamily(name) ? toneOf(name) + ssgTone(0x11C) : toneOf(name);
         std::mt19937 rng(1);
         const auto a = renderWith(name, {}, w, 20000, 44100, [] { return 20000u; });
@@ -735,7 +740,7 @@ static void testRate() {
 static Writes csmTone(const char* name, bool csm) {
     Writes w = toneOf(name);
     w.pop_back();  // toneOf の最後はキーオン
-    if (is(name, "OPM")) {
+    if (isOpmFamily(name)) {
         const Writes t = { { 0, 0x10, 0x00 }, { 0, 0x11, 0x00 }, { 0, 0x14, static_cast<uint8_t>(csm ? 0x81 : 0x01) } };
         return w + t;
     }
@@ -750,7 +755,7 @@ static Writes csmTone(const char* name, bool csm) {
 }
 
 static void testCsm() {
-    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM" }) {
+    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP" }) {
         const auto on  = renderWith(name, {}, csmTone(name, true), kRate);
         const auto off = renderWith(name, {}, csmTone(name, false), kRate);
         // 鳴り始め：2 ms 静かだった後に音が出た所
@@ -767,7 +772,7 @@ static void testCsm() {
                 ++quiet;
             }
         }
-        const double rate = clockOf(name) / (is(name, "OPM") ? 64.0 : is(name, "OPN") ? 72.0 : 144.0);
+        const double rate = clockOf(name) / (isOpmFamily(name) ? 64.0 : is(name, "OPN") ? 72.0 : 144.0);
         const int expect = static_cast<int>(rate / 1024) + 1;  // 始動の 1 回と、1 秒の間のあふれ
         check(std::abs(count - expect) <= 1 && first >= 0 && first < 1.0 && countNonZero(off, 0) == 0,
               "csm %s: %d onsets in 1 s (expect %d), first at %.2f ms, silent without the CSM bit", name, count, expect, first);
@@ -779,7 +784,37 @@ static void testCsm() {
     }
 }
 
-static const char* const kAllChips[] = { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "SSG" };
+// ---- opp -------------------------------------------------------------------
+// OPP だけの働き。TL を bit7 = 1 で書くと、少しずつ動く
+static void testOpp() {
+    double level[2][2] = {};
+    for (int k = 0; k < 2; ++k) {
+        const char* name = k ? "OPP" : "OPM";
+        FmEngineHandle e = FmEngine_Create(kRate);
+        uint32_t id = 0;
+        FmEngine_AddChip(e, name, clockOf(name), &id);
+        for (const auto& w : opmSine()) FmEngine_Write(e, id, w.reg, w.val, w.port);
+        std::vector<float> l(kRate / 10), r(kRate / 10);
+        FmEngine_Generate(e, l.data(), r.data(), kRate / 10);
+        // 64 サンプルごとに 1/8 段。TL を 0 から 40 まで動かすのに 320 回、約 0.37 秒かかる
+        FmEngine_Write(e, id, 0x00, 63, 0);
+        FmEngine_Write(e, id, 0x78, 0x80 | 40, 0);
+        for (int i = 0; i < 2; ++i) {
+            std::vector<float> a(kRate / 50), b(kRate / 50), c(kRate / 2), d(kRate / 2);
+            FmEngine_Generate(e, a.data(), b.data(), kRate / 50);
+            // 頭の数サンプルには、レート変換が持ち越した、書き換える前の音が混ざる
+            for (size_t j = 16; j < a.size(); ++j)
+                level[k][i] = (std::max)(level[k][i], static_cast<double>(std::fabs(a[j])));
+            FmEngine_Generate(e, c.data(), d.data(), kRate / 2);
+        }
+        FmEngine_Destroy(e);
+    }
+    const double opm = 20 * std::log10(level[0][1] / level[0][0]), opp = 20 * std::log10(level[1][1] / level[1][0]);
+    check(std::fabs(opm) < 0.1 && std::fabs(opp + 40 * 0.75) < 1.0,
+          "opp: TL written with bit 7 set moves slowly on OPP (%.1f dB in 0.5 s), at once on OPM (%.1f dB)", opp, opm);
+}
+
+static const char* const kAllChips[] = { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "SSG" };
 
 // チップが持つ外部メモリの名前 (並ぶ順序は仕様が定めないので、並べ替えて比べる)。
 // OPNA のリズム音の内蔵 ROM ("RHYTHM") は持たない
@@ -1244,6 +1279,7 @@ int main() {
     testNative();
     testRate();
     testCsm();
+    testOpp();
     testMemory();
     testMemoryEx();
     testPlay();
