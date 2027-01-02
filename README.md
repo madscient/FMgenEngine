@@ -34,7 +34,8 @@ DLL 側には特定のオーディオ API (WASAPI 等) への依存がない。
 | `"OPNA"`  | YM2608 (OPNA)  | `FM::OPNA`   | FM6ch + SSG3ch + ADPCM-B + リズム(WAV) |
 | `"OPNB"`  | YM2610 (OPNB)  | `FM::OPNB`   | FM4ch + SSG3ch + ADPCM-A/B |
 | `"OPNBB"` | YM2610B (OPNBB)| `FM::OPNBB`  | FM6ch + SSG3ch + ADPCM-A/B ★追加実装 |
-| `"OPN2"`  | YM2612 (OPN2)  | `FM::OPN2`   | FM6ch + DACチャンネル ★追加実装 |
+| `"OPN2"`  | YM2612 (OPN2)  | `FM::OPN2`   | FM6ch + DACチャンネル。YM2612 の DAC が小さい音に加える歪みも出す ★追加実装 |
+| `"OPN2C"` | YM3438 (OPN2C) | `FM::OPN2C`  | `OPN2` と同じ構成で、小さい音の歪みが無い ★追加実装 |
 | `"OPM"`   | YM2151 (OPM)   | `FM::OPM`    | FM8ch |
 | `"OPP"`   | YM2164 (OPP)   | `FM::OPP`    | FM8ch ★追加実装 |
 | `"OPZ"`   | YM2414 (OPZ)   | `FM::OPZ`    | FM8ch ★追加実装 |
@@ -52,7 +53,7 @@ FmGenEngine/
 ├── extern/
 │   └── fmgen/              fmgen 0.08 (cisc) の改変版 (サブモジュール)
 └── src/
-    ├── FmGenChip.h         fmgenチップラッパー (OPN/OPNA/OPNB/OPNBB/OPN2/OPM/OPP/OPZ)
+    ├── FmGenChip.h         fmgenチップラッパー (OPN/OPNA/OPNB/OPNBB/OPN2/OPN2C/OPM/OPP/OPZ)
     ├── FmGenExtChip.h      fmgen PSG (SSG) ラッパー
     ├── Resampler.h         チップ本来のレートから出力のレートへの変換
     ├── FmEngine.h          複数チップ管理・SPSCキュー・ゲイン
@@ -72,7 +73,7 @@ fmgen 0.08 は cisc 氏が制作した FM 音源エミュレータライブラ�
 
 > http://retropc.net/cisc/m88/
 
-FmGenEngine は、これに修正と追加実装 (OPN2 / OPNBB など) を加えた
+FmGenEngine は、これに修正と追加実装 (OPN2 / OPN2C / OPNBB など) を加えた
 [fmgen-fix](https://github.com/madscient/fmgen-fix) を、`extern/fmgen/` のサブモジュールとして使う。
 fmgen 0.08 からの変更の一覧は、そのリポジトリの
 [`doc/CHANGES.md`](https://github.com/madscient/fmgen-fix/blob/main/doc/CHANGES.md) にある。
@@ -147,7 +148,7 @@ FmEngineHandle eng = FmEngine_Create(48000);
 uint32_t n = FmEngine_Inquiry(eng);
 for (uint32_t i = 0; i < n; ++i)
     printf("%s ", FmEngine_GetSupportedChip(eng, i));
-// → OPN OPNA OPNB OPNBB OPN2 OPM OPP OPZ SSG
+// → OPN OPNA OPNB OPNBB OPN2 OPN2C OPM OPP OPZ SSG
 
 // チップを文字列で追加
 uint32_t opnaId;
@@ -192,7 +193,7 @@ ADPCM を持つチップのメモリには、アプリケーションが用意�
 | `ADPCM_A`         | OPNB, OPNBB | ADPCM-A のメモリ |
 | `ADPCM_B`         | OPNB, OPNBB | ADPCM-B のメモリ |
 
-OPN・OPN2・OPM・OPP・OPZ・SSG は外部メモリを持たない。OPNA のリズム音の内蔵 ROM
+OPN・OPN2・OPN2C・OPM・OPP・OPZ・SSG は外部メモリを持たない。OPNA のリズム音の内蔵 ROM
 (FmEngineApi の仕様の `RHYTHM`) も持たない。リズムは WAV ファイルから鳴らすため
 (「OPNA リズム音源」を参照)。
 
@@ -304,7 +305,7 @@ FmEngine_SetPartGain(eng, opnaId, "SSG", 0.5f, 0.5f);  // SSG を -6 dB
 実際に掛かるゲインは、`FmEngine_SetGain` で設定したチップ全体のゲインと部位の
 ゲインの積。既定値 (1.0) では、FM 部と SSG 部を fmgen 本来のバランスで足し合わせる。
 
-OPN2・OPM・OPP・OPZ・SSG は部位を持たないので、`FmEngine_SetGain` を使う。未知の `chip_id`、
+OPN2・OPN2C・OPM・OPP・OPZ・SSG は部位を持たないので、`FmEngine_SetGain` を使う。未知の `chip_id`、
 チップが持たない部位の名前、`NULL` を指定すると `FM_ERR_INVALID_ARG` を返す。
 
 チップが持つ部位は `FmEngine_GetPartCount` / `FmEngine_GetPartName` で列挙できる。
@@ -333,7 +334,7 @@ OPN / OPNA では prescale レジスタ (port 0 の `0x2D`〜`0x2F`) の書き�
 |---|---|---|---|
 | OPN         | clock / 72  | clock / 36 | clock / 24 |
 | OPNA        | clock / 144 | clock / 72 | clock / 48 |
-| OPNB, OPNBB, OPN2 | clock / 144 | 変わらない | 変わらない |
+| OPNB, OPNBB, OPN2, OPN2C | clock / 144 | 変わらない | 変わらない |
 | OPM, OPP, OPZ | clock / 64 | — | — |
 | SSG         | clock / 16  | — | — |
 

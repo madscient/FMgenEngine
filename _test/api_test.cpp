@@ -109,7 +109,7 @@ static uint32_t clockOf(const char* name) {
     if (!std::strcmp(name, "OPN"))  return 3993600;
     if (!std::strcmp(name, "OPNA")) return 7987200;
     if (!std::strcmp(name, "OPNB") || !std::strcmp(name, "OPNBB")) return 8000000;
-    if (!std::strcmp(name, "OPN2")) return 7670453;
+    if (!std::strcmp(name, "OPN2") || !std::strcmp(name, "OPN2C")) return 7670453;
     return 3579545;  // OPM, OPP, OPZ, SSG
 }
 
@@ -271,7 +271,7 @@ static bool sameBits(const std::vector<float>& a, const std::vector<float>& b) {
 
 // ---- accept ----------------------------------------------------------------
 static void testAccept() {
-    static const char* const kChips[] = { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "OPZ", "SSG" };
+    static const char* const kChips[] = { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPN2C", "OPM", "OPP", "OPZ", "SSG" };
 
     // clock=0 は拒否し、チップを追加しない。名前を引く前に拒否する
     {
@@ -537,7 +537,7 @@ static void testNative() {
     struct Def { const char* name; uint32_t clock; uint32_t div; };
     const Def defs[] = {
         { "OPN",   3993600, 72 }, { "OPNA", 7987200, 144 }, { "OPNB", 8000000, 144 },
-        { "OPNBB", 8000000, 144 }, { "OPN2", 7670453, 144 }, { "OPM", 3579545, 64 }, { "OPP", 3579545, 64 }, { "OPZ", 3579545, 64 },
+        { "OPNBB", 8000000, 144 }, { "OPN2", 7670453, 144 }, { "OPN2C", 7670453, 144 }, { "OPM", 3579545, 64 }, { "OPP", 3579545, 64 }, { "OPZ", 3579545, 64 },
         { "SSG",   3579545, 16 },
     };
     for (const auto& d : defs) {
@@ -554,7 +554,8 @@ static void testNative() {
         { "OPNA",  7987200, { 144, 144,  72,  48 } },
         { "OPNB",  8000000, { 144, 144, 144, 144 } },
         { "OPNBB", 8000000, { 144, 144, 144, 144 } },
-        { "OPN2",  7670453, { 144, 144, 144, 144 } },  // YM2612 のプリスケーラは 1/6 固定
+        { "OPN2",  7670453, { 144, 144, 144, 144 } },  // YM2612 と YM3438 のプリスケーラは 1/6 固定
+        { "OPN2C", 7670453, { 144, 144, 144, 144 } },
     };
     const int block = 4, fnum = 0x26A;
     for (const auto& p : pres) {
@@ -689,7 +690,7 @@ static void testKernel(const char* name) {
 
 static void testRate() {
     // 出力のレートと音程
-    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "OPZ", "SSG" }) {
+    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPN2C", "OPM", "OPP", "OPZ", "SSG" }) {
         const uint32_t rates[] = { 22050, 44100, 48000, 96000, 192000 };
         double f[5] = {}, worst = 0;
         for (int i = 0; i < 5; ++i) {
@@ -705,7 +706,7 @@ static void testRate() {
     }
 
     // Generate の区切り方
-    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "OPZ", "SSG" }) {
+    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPN2C", "OPM", "OPP", "OPZ", "SSG" }) {
         const Writes w = isOpnFamily(name) ? toneOf(name) + ssgTone(0x11C) : toneOf(name);
         std::mt19937 rng(1);
         const auto a = renderWith(name, {}, w, 20000, 44100, [] { return 20000u; });
@@ -763,7 +764,7 @@ static Writes csmTone(const char* name, bool csm) {
 }
 
 static void testCsm() {
-    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP" }) {
+    for (const char* name : { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPN2C", "OPM", "OPP" }) {
         const auto on  = renderWith(name, {}, csmTone(name, true), kRate);
         const auto off = renderWith(name, {}, csmTone(name, false), kRate);
         // 鳴り始め：2 ms 静かだった後に音が出た所
@@ -790,6 +791,19 @@ static void testCsm() {
         const auto b = renderWith(name, {}, csmTone(name, true), 20000, 44100, [&] { return 1 + static_cast<uint32_t>(rng() % 700); });
         check(sameBits(a, b), "csm %s: output does not depend on the block size", name);
     }
+}
+
+// ---- opn2 ------------------------------------------------------------------
+// YM2612 の DAC は、0 をまたぐ所の段差が、出さない側にも出る。YM3438 には無い
+static void testOpn2() {
+    double peak[2][2] = {};
+    for (int k = 0; k < 2; ++k) {
+        const auto out = renderWith(k ? "OPN2C" : "OPN2", {}, toneOf("OPN2") + Writes{ { 0, 0xB4, 0x80 } }, 20000);
+        for (size_t i = 0; i < out.size(); ++i) peak[k][i % 2] = (std::max)(peak[k][i % 2], std::fabs(static_cast<double>(out[i])));
+    }
+    const double db = 20 * std::log10(peak[0][1] / peak[0][0]);
+    check(db > -45 && db < -25 && peak[1][0] > 0 && peak[1][1] == 0,
+          "opn2: panned to the left, the right of the OPN2 has the DAC step (%.1f dB) and the OPN2C is silent", db);
 }
 
 // ---- opp -------------------------------------------------------------------
@@ -859,7 +873,7 @@ static void testOpz() {
     check(countNonZero(renderWith("OPZ", {}, csmTone("OPZ", true), kRate), 0) == 0, "opz: the CSM bit makes no sound");
 }
 
-static const char* const kAllChips[] = { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPM", "OPP", "OPZ", "SSG" };
+static const char* const kAllChips[] = { "OPN", "OPNA", "OPNB", "OPNBB", "OPN2", "OPN2C", "OPM", "OPP", "OPZ", "SSG" };
 
 // チップが持つ外部メモリの名前 (並ぶ順序は仕様が定めないので、並べ替えて比べる)。
 // OPNA のリズム音の内蔵 ROM ("RHYTHM") は持たない
@@ -1324,6 +1338,7 @@ int main() {
     testNative();
     testRate();
     testCsm();
+    testOpn2();
     testOpp();
     testOpz();
     testMemory();

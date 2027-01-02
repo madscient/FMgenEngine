@@ -17,6 +17,7 @@
 //   OPNB  (YM2610) ... FM::OPNB  (ADPCM-A / ADPCM-B 内蔵)
 //   OPNBB (YM2610B)... FM::OPNBB (OPNB 派生、FM 6ch 全有効 / FmGenEngine 追加)
 //   OPN2  (YM2612) ... FM::OPN2  (FM 6ch + DAC / FmGenEngine 追加)
+//   OPN2C (YM3438) ... FM::OPN2C (OPN2 派生、DAC の段差が無い / FmGenEngine 追加)
 //   OPM   (YM2151) ... FM::OPM
 //   OPP   (YM2164) ... FM::OPP   (FmGenEngine 追加)
 //   OPZ   (YM2414) ... FM::OPZ   (FmGenEngine 追加)
@@ -59,7 +60,7 @@
 #include "types.h"
 #include "fmgen.h"
 #include "opna.h"
-#include "opna_ext.h"   // OPN2 / OPNBB (FmGenEngine 追加実装)
+#include "opna_ext.h"   // OPN2C / OPNBB (FmGenEngine 追加実装)
 #include "opp.h"        // OPP (FmGenEngine 追加実装)
 #include "opz.h"        // OPZ (FmGenEngine 追加実装)
 #include "opm.h"
@@ -127,6 +128,7 @@ enum class FmGenChipType {
     OPNB,   // YM2610
     OPNBB,  // YM2610B (FmGenEngine 追加実装)
     OPN2,   // YM2612  (FmGenEngine 追加実装)
+    OPN2C,  // YM3438  (FmGenEngine 追加実装)
     OPM,    // YM2151
     OPP,    // YM2164  (FmGenEngine 追加実装)
     OPZ,    // YM2414  (FmGenEngine 追加実装)
@@ -225,7 +227,8 @@ namespace fmgen_detail {
             case FmGenChipType::OPNA:  return kOpn[p] * 2;
             case FmGenChipType::OPNB:
             case FmGenChipType::OPNBB:
-            case FmGenChipType::OPN2:  return kOpn[0] * 2;  // 0x2D-0x2F を無視する (1/6 固定)
+            case FmGenChipType::OPN2:                       // 0x2D-0x2F を無視する (1/6 固定)
+            case FmGenChipType::OPN2C: return kOpn[0] * 2;
             case FmGenChipType::OPM:
             case FmGenChipType::OPP:
             case FmGenChipType::OPZ:   return 64;
@@ -709,18 +712,19 @@ inline bool OpnFamilyChip<FM::OPNBB, FmGenChipType::OPNBB>::loadRhythmSamplesImp
 using FmGenOpnbbChip = OpnFamilyChip<FM::OPNBB, FmGenChipType::OPNBB>;
 
 // =========================================================
-//  OPN2 (YM2612) ラッパー
+//  OPN2 (YM2612)・OPN2C (YM3438) ラッパー
 //  FM::OPN2 は OPNBase 継承の独自クラス (opna_ext.h で実装)。
 //  OpnFamilyChip テンプレートは OPNB 系の ADPCM 管理メンバを持つため
 //  OPN2 には合わないので独立クラスとして実装する。
 // =========================================================
+template<class Chip, FmGenChipType Type>
 class FmGenOpn2Chip final : public NativeRateChip {
 public:
     explicit FmGenOpn2Chip(uint32_t clock, uint32_t target_rate)
-        : NativeRateChip(target_rate), m_clock(clock), m_fm_rate(FmGenChipType::OPN2, clock)
+        : NativeRateChip(target_rate), m_clock(clock), m_fm_rate(Type, clock)
     {
         if (!m_chip.Init(m_clock, m_fm_rate.fmgenRate()))
-            throw std::runtime_error("fmgen: OPN2::Init failed");
+            throw std::runtime_error("fmgen: OPN2/OPN2C Init failed");
         m_chip.SetTimerInMix(true);
         setNativeRate(m_clock, m_fm_rate.divider());
     }
@@ -740,9 +744,11 @@ public:
     }
 
     uint32_t      nativeRate() const override { return m_fm_rate.rate(); }
-    FmGenChipType type()       const override { return FmGenChipType::OPN2; }
+    FmGenChipType type()       const override { return Type; }
     uint32_t      clock()      const override { return m_clock; }
-    const char*   name()       const override { return "OPN2 (YM2612) [fmgen]"; }
+    const char*   name()       const override {
+        return Type == FmGenChipType::OPN2C ? "OPN2C (YM3438) [fmgen]" : "OPN2 (YM2612) [fmgen]";
+    }
 
 private:
     void generateNative(float* l, float* r, uint32_t n) override {
@@ -751,7 +757,7 @@ private:
         fmgen_detail::mixBufferToFloat(m_work, l, r, n);
     }
 
-    FM::OPN2                m_chip;
+    Chip                     m_chip;
     uint32_t                 m_clock;
     fmgen_detail::FmRate     m_fm_rate;
     std::vector<FM::Sample>  m_work;
@@ -818,7 +824,8 @@ inline std::unique_ptr<FmGenChip> createFmGenChip(
         case FmGenChipType::OPNA:  return std::make_unique<FmGenOpnaChip>(clock, target_rate);
         case FmGenChipType::OPNB:  return std::make_unique<FmGenOpnbChip>(clock, target_rate);
         case FmGenChipType::OPNBB: return std::make_unique<FmGenOpnbbChip>(clock, target_rate);
-        case FmGenChipType::OPN2:  return std::make_unique<FmGenOpn2Chip>(clock, target_rate);
+        case FmGenChipType::OPN2:  return std::make_unique<FmGenOpn2Chip<FM::OPN2, FmGenChipType::OPN2>>(clock, target_rate);
+        case FmGenChipType::OPN2C: return std::make_unique<FmGenOpn2Chip<FM::OPN2C, FmGenChipType::OPN2C>>(clock, target_rate);
         case FmGenChipType::OPM:   return std::make_unique<FmGenOpmChip<FM::OPM, FmGenChipType::OPM>>(clock, target_rate);
         case FmGenChipType::OPP:   return std::make_unique<FmGenOpmChip<FM::OPP, FmGenChipType::OPP>>(clock, target_rate);
         case FmGenChipType::OPZ:   return std::make_unique<FmGenOpmChip<FM::OPZ, FmGenChipType::OPZ>>(clock, target_rate);
